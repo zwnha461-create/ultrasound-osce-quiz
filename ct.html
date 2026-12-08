@@ -750,7 +750,7 @@
       CHAPTERS.forEach(c => {
         const opt = document.createElement("option");
         opt.value = String(c.id);
-        opt.textContent = `${c.ar} — ${c.en} (10)`;
+        opt.textContent = `${c.ar} — ${c.en} (${ALL_QUESTIONS.filter(q => q.chapter === c.id).length})`;
         sel.appendChild(opt);
       });
     }

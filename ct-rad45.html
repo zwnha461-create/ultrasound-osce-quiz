@@ -11,7 +11,7 @@
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:24px}.stat{background:#ffffff14;border:1px solid #ffffff2b;backdrop-filter:blur(8px);border-radius:18px;padding:15px}.stat b{display:block;font-size:26px}.stat span{color:#cfe3ef;font-size:13px}
 main{max-width:980px;margin:-64px auto 36px;padding:0 14px;position:relative;z-index:2}.card{background:var(--card);border:1px solid #ffffff;border-radius:24px;box-shadow:0 18px 45px #07304d1f;padding:20px;margin:16px 0}
 .toolbar{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center}select,button{font:inherit;border-radius:14px;border:1px solid var(--line);padding:12px 15px;background:#fff;color:var(--ink)}button{cursor:pointer;font-weight:800;transition:.18s}button:hover{transform:translateY(-1px);box-shadow:0 8px 20px #07304d18}button:disabled{opacity:.45;cursor:default;transform:none;box-shadow:none}
-.save{background:linear-gradient(135deg,#ffb703,#ff8500);border-color:#ffb703;color:#231600;font-size:17px;padding:13px 20px}.savednote{grid-column:1/-1;color:var(--muted);font-size:14px;line-height:1.7}.savednote b{color:var(--good)}
+.save{background:linear-gradient(135deg,#ffb703,#ff8500);border-color:#ffb703;color:#231600;font-size:17px;padding:13px 20px}.savednote{grid-column:1/-1;color:var(--muted);font-size:14px;line-height:1.7}.savednote b{color:var(--good)}.resume{display:none;grid-column:1/-1;background:#eefbf7;border:1px solid #8ce8c3;border-radius:16px;padding:13px}.resume.show{display:block}.resume input{width:100%;direction:ltr;text-align:left;font:inherit;border:1px solid var(--line);border-radius:12px;padding:11px;margin:9px 0;background:#fff}.resume .row{display:grid;grid-template-columns:1fr 1fr;gap:9px}
 .meta{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.topic{background:#e6f7f5;color:#006d77;padding:7px 12px;border-radius:999px;font-weight:900}.counter{color:var(--muted);font-weight:700}.score{background:var(--navy);color:#fff;border-radius:999px;padding:7px 13px;font-weight:900}
 .bar{height:12px;background:#e6edf4;border-radius:99px;overflow:hidden;margin:16px 0}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--teal),var(--cyan),var(--amber));border-radius:99px;transition:.3s}
 h2{font-size:clamp(21px,4vw,29px);line-height:1.65;margin:12px 0 18px}.opt{display:flex;gap:12px;align-items:flex-start;width:100%;text-align:right;margin:11px 0;padding:16px;border:2px solid var(--line);background:#fbfdff;line-height:1.7;font-weight:650}.opt .letter{flex:0 0 34px;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:#eaf2f8;color:#075985;font-weight:900}.opt:hover{border-color:var(--cyan)}.opt.correct{background:#e7f8ef;border-color:var(--good)}.opt.correct .letter{background:var(--good);color:#fff}.opt.wrong{background:#fff0f0;border-color:var(--bad)}.opt.wrong .letter{background:var(--bad);color:#fff}.opt:disabled{cursor:default;color:var(--ink)}
@@ -27,7 +27,8 @@ img.scan{width:100%;max-height:640px;object-fit:contain;border-radius:18px;backg
 <div class="stats"><div class="stat"><b>220</b><span>سؤال بدون تكرار</span></div><div class="stat"><b>20</b><span>موضوع + الصورة</span></div><div class="stat"><b id="doneStat">0</b><span>سؤال مجاب</span></div><div class="stat"><b id="pctStat">0%</b><span>نسبة الإنجاز</span></div></div></div></header>
 <main>
 <section class="card toolbar"><select id="topic" aria-label="اختر الموضوع"></select><button id="shuffle">🔀 خلط الأسئلة</button><button id="reset" class="danger">تصفير التقدم</button>
-<div class="savednote" id="savedNote">زر <b>حفظ التقدم</b> يحفظ إجاباتك ومكانك الحالي وترتيب الأسئلة، عشان إذا رجعت بكرة تكمل من نفس النقطة على نفس الجهاز والمتصفح.</div></section>
+<div class="savednote" id="savedNote">زر <b>حفظ التقدم</b> يحفظ إجاباتك ومكانك الحالي وينسخ لك <b>رابط استكمال</b>. احفظ الرابط عندك؛ فتحه يرجعك لنفس النقطة حتى لو المتصفح مسح بيانات الموقع.</div>
+<div class="resume" id="resumeBox"><b>🔗 رابط الاستكمال الخاص بتقدمك</b><input id="resumeLink" readonly><div class="row"><button id="copyResume">نسخ الرابط</button><button id="shareResume" class="primary">مشاركة / حفظ الرابط</button></div><div class="small">الصقه في ملاحظاتك أو أرسله لنفسك. لا تعتمد على الرابط الأصلي وحده إذا متصفحك يمسح الحفظ.</div></div></section>
 <section class="card"><div class="meta"><span class="topic" id="qtopic"></span><span class="counter" id="counter"></span><span class="score" id="score"></span></div>
 <div class="bar"><i id="progress"></i></div><div id="imageWrap"></div><h2 id="question"></h2><div id="options"></div><div class="explain" id="explain"></div>
 <div class="nav"><button id="prev">→ السابق</button><button id="save" class="save">💾 حفظ التقدم</button><button id="next" class="primary">التالي ←</button></div></section>
@@ -42,18 +43,52 @@ try{answers=JSON.parse(localStorage.getItem('ctRad45Answers')||'{}')}catch(e){an
 const topicSel=$('topic');
 [...new Set(QUESTIONS.map(q=>q.topic))].forEach(t=>{let o=document.createElement('option');o.value=t;o.textContent=t;topicSel.append(o)});
 let all=document.createElement('option');all.value='__ALL__';all.textContent='كل المواضيع — 220 سؤال';topicSel.prepend(all);topicSel.value='__ALL__';
+
+const TOPICS=[...new Set(QUESTIONS.map(q=>q.topic))];
+function b64url(bytes){let bin='';bytes.forEach(b=>bin+=String.fromCharCode(b));return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
+function unb64url(str){str=str.replace(/-/g,'+').replace(/_/g,'/');while(str.length%4)str+='=';let bin=atob(str);return Uint8Array.from(bin,c=>c.charCodeAt(0))}
+function encodeState(){
+ const list=filtered(),idx=list[pos]||0,shuffled=order.some((v,i)=>v!==i);
+ let bytes=[3,idx,topicSel.value==='__ALL__'?255:TOPICS.indexOf(topicSel.value),shuffled?1:0];
+ let acc=0,bits=0;
+ for(let i=0;i<QUESTIONS.length;i++){let v=(i in answers)?answers[i]+1:0;acc=(acc<<3)|v;bits+=3;while(bits>=8){bits-=8;bytes.push((acc>>bits)&255)}}
+ if(bits)bytes.push((acc<<(8-bits))&255);
+ if(shuffled)bytes.push(...order);
+ return b64url(Uint8Array.from(bytes));
+}
+function decodeState(code){
+ try{let bytes=unb64url(code);if(bytes[0]!==3)return false;
+  let idx=bytes[1],ti=bytes[2],shuffled=bytes[3];answers={};let bitpos=0;
+  for(let i=0;i<QUESTIONS.length;i++){let byte=bytes[4+Math.floor(bitpos/8)],shift=5-(bitpos%8);let v;
+   if(shift>=0)v=(byte>>shift)&7;else{let next=bytes[5+Math.floor(bitpos/8)]||0;v=((byte<<(-shift))|(next>>(8+shift)))&7}
+   if(v>0)answers[i]=v-1;bitpos+=3}
+  if(shuffled)order=Array.from(bytes.slice(4+Math.ceil(QUESTIONS.length*3/8),4+Math.ceil(QUESTIONS.length*3/8)+QUESTIONS.length));
+  topicSel.value=ti===255?'__ALL__':TOPICS[ti];let list=filtered();pos=Math.max(0,list.indexOf(idx));return true;
+ }catch(e){return false}
+}
+function resumeURL(){return location.origin+location.pathname+'#s='+encodeState()}
+function showResume(){let url=resumeURL();$('resumeLink').value=url;$('resumeBox').classList.add('show');return url}
+function idbSet(code){try{let req=indexedDB.open('ctRad45DB',1);req.onupgradeneeded=()=>req.result.createObjectStore('kv');req.onsuccess=()=>{let tx=req.result.transaction('kv','readwrite');tx.objectStore('kv').put(code,'progress')}}catch(e){}}
+function idbGet(cb){try{let req=indexedDB.open('ctRad45DB',1);req.onupgradeneeded=()=>req.result.createObjectStore('kv');req.onsuccess=()=>{let tx=req.result.transaction('kv','readonly');let get=tx.objectStore('kv').get('progress');get.onsuccess=()=>cb(get.result||null);get.onerror=()=>cb(null)};req.onerror=()=>cb(null)}catch(e){cb(null)}}
 function toast(msg){let t=$('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),3400)}
 function filtered(){return order.filter(i=>topicSel.value==='__ALL__'||QUESTIONS[i].topic===topicSel.value)}
-function persistAnswers(){localStorage.setItem('ctRad45Answers',JSON.stringify(answers))}
+function persistAnswers(){try{localStorage.setItem('ctRad45Answers',JSON.stringify(answers))}catch(e){}
+ try{let code=encodeState();document.cookie='ctRad45Progress='+code+';max-age=31536000;path=/;SameSite=Lax';idbSet(code);history.replaceState(null,'','#s='+code)}catch(e){}}
 function saveProgress(showToast=true){
  const list=filtered(), idx=list[pos];
  const snap={answers,order,pos,topic:topicSel.value,currentIndex:idx,savedAt:new Date().toISOString(),version:2};
  localStorage.setItem('ctRad45SavedProgress',JSON.stringify(snap)); persistAnswers();
  const when=new Date(snap.savedAt).toLocaleString('ar-SA');
  $('savedNote').innerHTML=`✅ <b>تم حفظ تقدمك</b> — ${Object.keys(answers).length} سؤال مجاب، ونقطة الرجوع عند السؤال ${pos+1} من ${list.length}. آخر حفظ: ${when}`;
- if(showToast)toast('💾 تم حفظ تقدمك — ارجع أي وقت وكمل من نفس المكان');
+ let url=showResume(); try{history.replaceState(null,'','#s='+encodeState())}catch(e){}
+ try{document.cookie='ctRad45Progress='+encodeState()+';max-age=31536000;path=/;SameSite=Lax';idbSet(encodeState())}catch(e){}
+ if(showToast){toast('💾 تم الحفظ ونسخ رابط الاستكمال'); if(navigator.clipboard)navigator.clipboard.writeText(url).catch(()=>{})}
 }
 function restoreProgress(){
+ try{let m=location.hash.match(/s=([A-Za-z0-9_-]+)/);let code=m?m[1]:null;
+  if(!code){let cm=document.cookie.match(/(?:^|; )ctRad45Progress=([^;]+)/);if(cm)code=cm[1]}
+  if(code&&decodeState(code)){persistAnswers();showResume();$('savedNote').innerHTML=`↩️ <b>تمت استعادة تقدمك</b> — ${Object.keys(answers).length} سؤال مجاب، وتكمل من السؤال ${pos+1} من ${filtered().length}.`;setTimeout(()=>toast('↩️ رجعناك لنفس مكان ما وقفت'),350);return true}
+ }catch(e){}
  try{const snap=JSON.parse(localStorage.getItem('ctRad45SavedProgress')||'null'); if(!snap)return false;
   if(Array.isArray(snap.order)&&snap.order.length===QUESTIONS.length)order=snap.order;
   if(snap.answers&&typeof snap.answers==='object')answers=snap.answers;
@@ -81,6 +116,9 @@ function renderMistakes(){let bad=Object.entries(answers).filter(([i,a])=>QUESTI
 topicSel.onchange=()=>{pos=0;render()};$('next').onclick=()=>{pos++;render()};$('prev').onclick=()=>{pos--;render()};
 $('save').onclick=()=>saveProgress(true);
 $('shuffle').onclick=()=>{order.sort(()=>Math.random()-.5);pos=0;render();toast('🔀 تم خلط الأسئلة — اضغط حفظ التقدم لتثبيت الترتيب')};
-$('reset').onclick=()=>{if(confirm('تصفير كل الإجابات والتقدم المحفوظ؟')){answers={};order=QUESTIONS.map((_,i)=>i);pos=0;topicSel.value='__ALL__';localStorage.removeItem('ctRad45Answers');localStorage.removeItem('ctRad45SavedProgress');$('savedNote').textContent='تم تصفير التقدم. زر حفظ التقدم يحفظ إجاباتك ومكانك الحالي.';render()}};
-restoreProgress(); render();
+$('reset').onclick=()=>{if(confirm('تصفير كل الإجابات والتقدم المحفوظ؟')){answers={};order=QUESTIONS.map((_,i)=>i);pos=0;topicSel.value='__ALL__';localStorage.removeItem('ctRad45Answers');localStorage.removeItem('ctRad45SavedProgress');document.cookie='ctRad45Progress=;max-age=0;path=/';idbSet('');history.replaceState(null,'',location.pathname);$('resumeBox').classList.remove('show');$('savedNote').textContent='تم تصفير التقدم. زر حفظ التقدم يحفظ إجاباتك ومكانك الحالي.';render()}};
+let restored=restoreProgress(); render();
+if(!restored)idbGet(code=>{if(code&&decodeState(code)){persistAnswers();showResume();$('savedNote').innerHTML=`↩️ <b>تمت استعادة تقدمك المحفوظ</b> — ${Object.keys(answers).length} سؤال مجاب.`;render()}});
+$('copyResume').onclick=async()=>{let url=showResume();try{await navigator.clipboard.writeText(url);toast('✅ تم نسخ رابط الاستكمال')}catch(e){$('resumeLink').select();document.execCommand('copy');toast('✅ تم نسخ رابط الاستكمال')}};
+$('shareResume').onclick=async()=>{let url=showResume();if(navigator.share){try{await navigator.share({title:'استكمال كويز CT دفعة 45',text:'رابط استكمال تقدمي في كويز CT',url})}catch(e){}}else{try{await navigator.clipboard.writeText(url);toast('✅ تم نسخ رابط الاستكمال')}catch(e){}}};
 </script></body></html>

@@ -10,7 +10,7 @@ button{font:inherit;border:1px solid #cbd5e1;background:#fff;border-radius:999px
 .node:hover{border-color:#0284c7}.depth0{background:#0369a1;color:#fff;border-color:#075985;font-size:24px;font-weight:900;border-radius:20px;text-align:center}
 .depth1{font-weight:900;font-size:18px}.depth2{font-weight:800}.depth3{background:#ecfdf5;border-color:#34d399;font-weight:700}.depth4{background:#fff7ed;border-color:#fb923c;cursor:default}
 .arrow{display:inline-grid;place-items:center;width:22px;height:22px;margin-inline-start:7px;border-radius:50%;background:#e0f2fe;color:#075985;font-weight:900}
-#hint{position:fixed;left:10px;bottom:10px;z-index:10;background:#0f172acc;color:#fff;border-radius:14px;padding:9px 12px;font-size:13px;direction:rtl}
+#hint{position:fixed;left:10px;top:66px;z-index:10;background:#0f172acc;color:#fff;border-radius:14px;padding:9px 12px;font-size:13px;direction:rtl}
 #zoom{position:fixed;right:10px;bottom:10px;z-index:10;display:flex;gap:6px}
 </style></head><body>
 <div id="top"><b>🌳 CT Mind Map</b><input id="q" placeholder="Search / ابحث عن بروتوكول..."><button onclick="expandAll()">فتح الكل</button><button onclick="collapseAll()">إغلاق</button><button onclick="fit()">توسيط</button></div>
@@ -38,11 +38,11 @@ apply()}
 function find(i){let f;(function w(n){if(n.id===i)f=n;(n.c||[]).forEach(w)})(ROOT);return f}
 function apply(){world.style.transform=`translate(${tx}px,${ty}px) scale(${scale})`}
 function zoomBy(f){scale=Math.min(2.2,Math.max(.18,scale*f));apply()}
-function fit(){scale=innerWidth<700?.62:.9;tx=30;ty=innerHeight/2;apply()}
+function fit(){scale=innerWidth<700?.62:.9;tx=30;let total=layout();ty=(innerHeight-57)/2-total*scale/2;apply()}
 function expandAll(){(function w(n){n.open=true;(n.c||[]).forEach(w)})(ROOT);render()}
 function collapseAll(){(function w(n){n.open=n.d<1;(n.c||[]).forEach(w)})(ROOT);render();fit()}
 let drag=null,pointers=new Map(),pinch=0;
-view.onpointerdown=e=>{view.setPointerCapture(e.pointerId);pointers.set(e.pointerId,[e.clientX,e.clientY]);drag=[e.clientX,e.clientY,tx,ty]};
+view.onpointerdown=e=>{if(e.target.closest(".node"))return;view.setPointerCapture(e.pointerId);pointers.set(e.pointerId,[e.clientX,e.clientY]);drag=[e.clientX,e.clientY,tx,ty]};
 view.onpointermove=e=>{if(!pointers.has(e.pointerId))return;pointers.set(e.pointerId,[e.clientX,e.clientY]);
 if(pointers.size===2){let p=[...pointers.values()],d=Math.hypot(p[0][0]-p[1][0],p[0][1]-p[1][1]);if(pinch)zoomBy(d/pinch);pinch=d;return}
 if(drag){tx=drag[2]+e.clientX-drag[0];ty=drag[3]+e.clientY-drag[1];apply()}};

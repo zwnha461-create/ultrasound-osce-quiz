@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#070b12" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%2306b6d4'/><stop offset='1' stop-color='%233b82f6'/></linearGradient></defs><rect width='100' height='100' rx='24' fill='url(%23g)'/><text x='50' y='71' font-size='58' text-anchor='middle' fill='%23070b12'>⚡</text></svg>" />
+  <title>برق الشطرنج — ChessPulse | محلل البوليت والبليتس والألغاز لحظيًا</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <main class="app-shell">
+    <!-- Tactical Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>برق الشطرنج <span class="brand-en">ChessPulse</span></h1>
+          <p>تحليل لحظي للبوليت والبليتس والألغاز محليًا</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="engine-pill" id="enginePill" title="حالة محرك Stockfish">⏳ المحرك</span>
+        <button class="icon-btn" id="btnSound" type="button" aria-label="تفعيل أو كتم تنبيه النقلة" title="تنبيه صوتي عند ظهور النقلة">🔕</button>
+        <button class="icon-btn" id="btnTheme" type="button" aria-label="تبديل الوضع الليلي والنهاري">☀️</button>
+      </div>
+    </header>
+
+    <!-- Hero Viewport: Eval Bar + Stage -->
+    <section class="stage-row" aria-label="منطقة عرض الرقعة والنتيجة">
+      <div class="eval-bar-wrap" title="شريط التقييم اللحظي (الأبيض / الأسود)">
+        <div class="eval-bar-fill" id="evalBarFill"></div>
+      </div>
+      <div class="stage" id="stage">
+        <div class="stage-empty" id="stageEmpty">
+          <div class="hero-emblem" aria-hidden="true">⚡♞</div>
+          <p>شغّل «بث الكاميرا» أو «بث الشاشة» لتحليل فوري، أو اسحب لقطة شاشة هنا</p>
+        </div>
+        <video id="video" playsinline muted hidden></video>
+        <img class="shot" id="shot" alt="صورة رقعة الشطرنج" hidden />
+        <div class="guide" id="guide" hidden></div>
+        <div class="overlay" id="photoOverlay" hidden></div>
+
+        <div class="scan-badge" id="scanBadge">
+          <span class="pulse-dot"></span>
+          <span id="scanText">جاهز…</span>
+        </div>
+
+        <div class="live-pill" id="livePill" hidden>
+          <span class="live-dot"></span>
+          <span id="livePillText">مباشر</span>
+        </div>
+
+        <!-- Instant Glance HUD for Bullet / Blitz -->
+        <div class="hud-move" id="hudMove" hidden>
+          <span class="hud-san" id="hudSan">—</span>
+          <span class="hud-ar" id="hudAr"></span>
+          <span class="hud-ms" id="hudMs"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Speed Mode Bar (Bullet / Blitz / Puzzle / Deep) -->
+    <section class="mode-strip" aria-label="وضع السرعة">
+      <div class="segmented" id="modeGroup" role="radiogroup" aria-label="سرعة التحليل">
+        <button class="seg-btn" type="button" data-mode="bullet">⚡ بوليت</button>
+        <button class="seg-btn active" type="button" data-mode="blitz">🔥 بليتس</button>
+        <button class="seg-btn" type="button" data-mode="puzzle">🎯 لغز</button>
+        <button class="seg-btn" type="button" data-mode="deep">🧠 عميق</button>
+      </div>
+    </section>
+
+    <!-- Side / Perspective Lock Strip -->
+    <section class="side-strip" aria-label="تحديد لونك على الرقعة">
+      <span class="strip-label">لونك:</span>
+      <div class="segmented compact" id="sideGroup">
+        <button class="seg-btn active" type="button" data-side="auto">تلقائي</button>
+        <button class="seg-btn" type="button" data-side="w">⬜ أبيض</button>
+        <button class="seg-btn" type="button" data-side="b">⬛ أسود</button>
+      </div>
+    </section>
+
+    <!-- Primary Capture & Live Controls -->
+    <section class="cta-grid">
+      <button class="btn-live" id="btnLive" type="button">🎥 بث الكاميرا</button>
+      <button class="btn-screen" id="btnScreen" type="button">🖥️ بث الشاشة</button>
+      <button class="btn-hero" id="btnPhoto" type="button">📷 صوّر لغز</button>
+    </section>
+
+    <!-- Live Controls (visible only during live camera / screen share) -->
+    <div class="live-controls" id="liveControls" hidden>
+      <button class="btn accent-outline" id="btnLockQuad" type="button" style="flex:1.4">📌 قفل إطار الرقعة</button>
+      <button class="btn primary" id="btnFreeze" type="button" style="flex:1.2">📸 تثبيت</button>
+      <button class="btn" id="btnFlipCam" type="button">🔄</button>
+      <button class="btn" id="btnTorch" type="button" hidden>🔦</button>
+    </div>
+
+    <!-- Secondary Quick Actions -->
+    <div class="quick-links">
+      <button class="link-chip" id="btnUpload" type="button">🖼️ رفع صورة</button>
+      <button class="link-chip" id="btnPaste" type="button">📋 لصق (Ctrl+V)</button>
+      <button class="link-chip" id="btnDemo" type="button">✨ لغز تجريبي</button>
+    </div>
+
+    <input type="file" id="camInput" accept="image/*" capture="environment" />
+    <input type="file" id="fileInput" accept="image/*" />
+
+    <!-- Result Card (moved directly under actions for zero-scroll tactical clarity) -->
+    <section class="result-card" id="resultCard" aria-label="نتيجة التحليل">
+      <div class="result-top">
+        <div class="move-primary">
+          <span class="move-san" id="resSan">—</span>
+          <div class="move-desc-wrap">
+            <span class="move-desc" id="resDesc"></span>
+            <span class="move-reason" id="resReason"></span>
+          </div>
+        </div>
+        <button class="turn-pill" id="btnQuickTurn" type="button" title="اضغط لتبديل دور اللاعب">
+          <span id="resTurnLabel">دور الأبيض ⇄</span>
+        </button>
+      </div>
+
+      <div class="meta-chips">
+        <span class="chip">التقييم <b id="resEval">—</b></span>
+        <span class="chip">العمق <b id="resDepth">—</b></span>
+        <span class="chip">الزمن <b id="resTime">—</b></span>
+        <span class="chip">القوة <b id="resElo">—</b></span>
+        <span class="chip mate-chip" id="resMateChip" hidden>مات في <b id="resMate">—</b></span>
+      </div>
+
+      <div class="pv-box">
+        <b>التسلسل:</b> <span class="pv-line" id="resPv"></span>
+      </div>
+
+      <div class="multipv-bar">
+        <button class="multipv-toggle" id="btnMultiPv" type="button">عرض أفضل 3 نقلات</button>
+      </div>
+      <div class="multipv-list" id="multipvList" hidden></div>
+
+      <div class="result-actions">
+        <button class="btn primary" id="btnApply" type="button" style="flex:2">نفّذ النقلة + رد الخصم</button>
+        <button class="btn" id="btnUndo" type="button">تراجع</button>
+      </div>
+    </section>
+
+    <!-- Status Banner -->
+    <div class="status-box" id="status" role="status" aria-live="polite">جارٍ تجهيز محرك Stockfish مسبقًا…</div>
+
+    <!-- Collapsible Engine Power Slider -->
+    <details class="card-details" id="powerBox">
+      <summary>
+        <span>⚙️ قوة المحرك (Elo)</span>
+        <span class="power-summary-pill"><span id="eloTier">أستاذ</span> • <b id="eloVal">2600</b></span>
+      </summary>
+      <div class="power-body">
+        <input
+          class="power-slider"
+          type="range"
+          id="eloSlider"
+          min="1000"
+          max="3000"
+          step="50"
+          value="2600"
+          aria-label="قوة النقلات من 1000 إلى 3000"
+        />
+        <div class="power-scale">
+          <span>1000</span><span>1500</span><span>2000</span><span>2500</span><span>3000</span>
+        </div>
+        <div class="preset-row">
+          <button class="preset-btn" type="button" data-elo="1600">متوسط • 1600</button>
+          <button class="preset-btn" type="button" data-elo="2200">متقدم • 2200</button>
+          <button class="preset-btn" type="button" data-elo="3000">أقصى قوة • 3000</button>
+        </div>
+        <p class="power-note" id="eloNote"></p>
+      </div>
+    </details>
+
+    <!-- Collapsible Correction Board -->
+    <details class="fix-panel" id="fixBox">
+      <summary>
+        <span>♟️ تصحيح الرقعة يدويًا</span>
+        <span class="unc-pill" id="uncPill" hidden>0 غير مؤكد</span>
+      </summary>
+
+      <div class="board-wrap">
+        <div class="board-grid" id="board" role="grid" aria-label="رقعة الشطرنج الرقمية"></div>
+        <div class="board-overlay" id="boardOverlay"></div>
+      </div>
+
+      <div class="quick-swap" id="quickSwap" hidden>
+        <div class="quick-swap-head">
+          <span>تعديل سريع للمربع <b id="quickSwapSq" style="direction:ltr"></b></span>
+          <button class="link-chip" id="btnCloseSwap" type="button">إغلاق</button>
+        </div>
+        <div class="palette" id="quickSwapGrid"></div>
+      </div>
+
+      <div class="palette" id="palette" aria-label="أدوات تعديل القطع"></div>
+      <p class="note-text">اضغط أي مربع (خاصةً المعلّم بنقطة ذهبية) لتبديل قطعته وإعادة التحليل فورًا.</p>
+
+      <div class="row">
+        <button class="btn primary" id="btnAnalyze" type="button">حلّل الآن</button>
+        <button class="btn" id="btnFlipTurn" type="button">بدّل الدور</button>
+        <button class="btn" id="btnFlipBoard" type="button">اقلب الرقعة</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" id="btnCopyFen" type="button">نسخ FEN</button>
+        <button class="btn" id="btnStart" type="button">الوضع الابتدائي</button>
+        <button class="btn" id="btnClear" type="button">تفريغ</button>
+      </div>
+    </details>
+
+    <footer class="fair-footer">
+      برق الشطرنج (ChessPulse) — مخصّص للتدريب والألغاز وتحليل المواقف السريعة محليًا 100% على جهازك دون رفع أي صورة.
+    </footer>
+  </main>
+
+  <script src="lib/chess.min.js"></script>
+  <script src="js/vision.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

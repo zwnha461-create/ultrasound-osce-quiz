@@ -1,0 +1,11 @@
+{
+  "name": "برق الشطرنج — ChessPulse",
+  "short_name": "ChessPulse",
+  "description": "محلل شطرنج فائق السرعة للبوليت والبليتس والألغاز بالكاميرا وبث الشاشة محليًا باستخدام Stockfish",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#070b12",
+  "theme_color": "#06b6d4",
+  "dir": "rtl",
+  "lang": "ar"
+}

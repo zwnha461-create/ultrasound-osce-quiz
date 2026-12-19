@@ -43,6 +43,12 @@
     elo: 2600,
     multiPv: false,
     soundOn: false,
+    pipActive: false,
+    pipCanvas: null,
+    pipCtx: null,
+    pipVideo: null,
+    pipTimer: null,
+    lastPipMeta: null,
     cloudEval: true,
     lines: [],
     activeLineIdx: 0,
@@ -724,6 +730,15 @@
       pvSan: info && info.pv ? window.ChessEngine.uciToSanLine(fen, info.pv, 8, Chess) : d.san
     }, fen);
 
+    state.lastPipMeta = {
+      san: d.san,
+      from: from,
+      to: to,
+      evalText: evalText,
+      depth: info ? info.depth : 0,
+      mate: !!(info && info.mate)
+    };
+    if (state.pipActive) renderPipFrame();
     playPing(!!(info && info.mate));
     showBadge("⚡ " + d.san + (d.reason ? " • " + d.reason : ""));
     setStatus((note || "") + d.desc + (elapsedMs != null ? " (" + elapsedMs + "ms)" : "") + ".");
@@ -1275,7 +1290,7 @@
       $("btnTorch").hidden = !(sourceType === "camera" && caps.torch);
 
       showBadge(sourceType === "screen" ? "بث الشاشة يعمل — جارٍ رصد الرقعة…" : "البث المباشر يعمل — وجّه الكاميرا على الرقعة");
-      setStatus("نصيحة للبوليت والبليتس: بمجرد ظهور الإطار السماوي حول الرقعة، اضغط «قفل إطار الرقعة» وحدد لونك لتصل السرعة لأقل من ثلث ثانية!");
+      setStatus(sourceType === "screen" ? "بث الشاشة يعمل — اضغط «🪟 نافذة عائمة (PiP)» لتبقى الرقعة والأسهم عائمة فوق تطبيق الشطرنج عند خروجك من الموقع!" : "نصيحة للبوليت والبليتس: بمجرد ظهور الإطار السماوي حول الرقعة، اضغط «قفل الإطار» وحدد لونك لتصل السرعة لأقل من ثلث ثانية!");
       scheduleLiveTick();
     }).catch(function () {
       hideBadge();
@@ -1288,7 +1303,254 @@
     });
   }
 
+
+  function drawPipArrow(ctx, x1, y1, x2, y2, secondary, isMate) {
+    var dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+    if (len < 6) return;
+    var ux = dx / len, uy = dy / len;
+    var head = secondary ? 16 : 24;
+    var shaftW = secondary ? 7 : 11;
+    var sx = x1 + ux * 10, sy = y1 + uy * 10;
+    var ex = x2 - ux * (head * 0.72), ey = y2 - uy * (head * 0.72);
+    var color = secondary ? "rgba(148,163,184,0.65)" : (isMate ? "#facc15" : "#38bdf8");
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (!secondary) {
+      ctx.shadowColor = isMate ? "rgba(250,204,21,0.75)" : "rgba(56,189,248,0.8)";
+      ctx.shadowBlur = 14;
+    }
+    ctx.strokeStyle = "rgba(9,14,26,0.75)";
+    ctx.lineWidth = shaftW + 4;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = shaftW;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+
+    // Arrowhead
+    var px = -uy, py = ux;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - ux * head + px * (head * 0.52), y2 - uy * head + py * (head * 0.52));
+    ctx.lineTo(x2 - ux * head - px * (head * 0.52), y2 - uy * head - py * (head * 0.52));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function renderPipFrame() {
+    if (!state.pipCanvas || !state.pipCtx) return;
+    var W = 520, H = 584, HUD_H = 64, BOARD_SZ = 520;
+    var ctx = state.pipCtx;
+
+    // Background & Top HUD Bar
+    ctx.fillStyle = "#090e1a";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, W, HUD_H);
+    ctx.fillStyle = "#1e293b";
+    ctx.fillRect(0, HUD_H - 2, W, 2);
+
+    var curFen = buildFen();
+    var safeBest = null;
+    if (state.best && validSquareName(state.best.from) && validSquareName(state.best.to) &&
+        state.best.fen === curFen && window.ChessEngine.isLegalUci(curFen, state.best.uci, Chess)) {
+      safeBest = state.best;
+    }
+
+    var meta = state.lastPipMeta;
+    ctx.textBaseline = "middle";
+    if (safeBest) {
+      var label = (meta && meta.from === safeBest.from && meta.to === safeBest.to && meta.san)
+        ? ("⚡ " + meta.san + " (" + safeBest.from + "→" + safeBest.to + ")")
+        : ("⚡ " + safeBest.from + " → " + safeBest.to);
+      ctx.font = "800 24px system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = (meta && meta.mate) ? "#facc15" : "#38bdf8";
+      ctx.textAlign = "left";
+      ctx.fillText(label, 16, HUD_H / 2);
+
+      var rightTxt = (meta && meta.evalText ? meta.evalText : "") + (meta && meta.depth ? ("  D" + meta.depth) : "");
+      if (rightTxt) {
+        ctx.font = "700 18px system-ui, -apple-system, sans-serif";
+        ctx.fillStyle = "#e2e8f0";
+        ctx.textAlign = "right";
+        ctx.fillText(rightTxt, W - 16, HUD_H / 2);
+      }
+    } else {
+      ctx.font = "700 20px system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = "#94a3b8";
+      ctx.textAlign = "center";
+      ctx.fillText(state.analyzing ? "⏳ جارٍ حساب أفضل نقلة…" : "ChessPulse • بانتظار الرقعة", W / 2, HUD_H / 2);
+    }
+
+    // Main Board Area (y = HUD_H .. H)
+    var video = $("video");
+    var hasVideo = !!(state.camStream && video && video.readyState >= 2 && video.videoWidth > 0);
+    if (hasVideo && state.photoQuad && state.photoQuad.length === 4) {
+      var vw = video.videoWidth, vh = video.videoHeight;
+      var q = state.photoQuad;
+      var minX = Math.min(q[0].x, q[1].x, q[2].x, q[3].x);
+      var maxX = Math.max(q[0].x, q[1].x, q[2].x, q[3].x);
+      var minY = Math.min(q[0].y, q[1].y, q[2].y, q[3].y);
+      var maxY = Math.max(q[0].y, q[1].y, q[2].y, q[3].y);
+      var padX = (maxX - minX) * 0.025, padY = (maxY - minY) * 0.025;
+      var sx = Math.max(0, (minX - padX) * vw);
+      var sy = Math.max(0, (minY - padY) * vh);
+      var sw = Math.min(vw - sx, (maxX - minX + padX * 2) * vw);
+      var sh = Math.min(vh - sy, (maxY - minY + padY * 2) * vh);
+
+      if (sw > 20 && sh > 20) {
+        ctx.drawImage(video, sx, sy, sw, sh, 0, HUD_H, BOARD_SZ, BOARD_SZ);
+
+        // Helper to map square to cropped PiP canvas coordinates
+        var mapSq = function (sq) {
+          var file = FILES.indexOf(sq[0]), rank = parseInt(sq[1], 10);
+          var col = state.photoOrient === "w" ? file : 7 - file;
+          var row = state.photoOrient === "w" ? 8 - rank : rank - 1;
+          var u = Math.max(0.06, Math.min(0.94, (col + 0.5) / 8));
+          var v = Math.max(0.06, Math.min(0.94, (row + 0.5) / 8));
+          var p = window.ChessVision.quadPoint(q, u, v);
+          var px = ((p.x * vw - sx) / sw) * BOARD_SZ;
+          var py = HUD_H + ((p.y * vh - sy) / sh) * BOARD_SZ;
+          return { x: Math.max(8, Math.min(BOARD_SZ - 8, px)), y: Math.max(HUD_H + 8, Math.min(H - 8, py)) };
+        };
+
+        if (safeBest) {
+          if (state.multiPv && state.lines && state.lines.length > 1) {
+            state.lines.forEach(function (ln, idx) {
+              if (idx === state.activeLineIdx || !ln.pv || !ln.pv[0]) return;
+              var u = ln.pv[0];
+              if (!window.ChessEngine.isLegalUci(safeBest.fen, u, Chess)) return;
+              var a = mapSq(u.slice(0, 2)), b = mapSq(u.slice(2, 4));
+              drawPipArrow(ctx, a.x, a.y, b.x, b.y, true, false);
+            });
+          }
+          var p1 = mapSq(safeBest.from), p2 = mapSq(safeBest.to);
+          drawPipArrow(ctx, p1.x, p1.y, p2.x, p2.y, false, !!(meta && meta.mate));
+        }
+        return;
+      }
+    }
+
+    if (hasVideo) {
+      // Uncropped live feed while waiting for board lock
+      var vw2 = video.videoWidth, vh2 = video.videoHeight;
+      var scale = Math.min(BOARD_SZ / vw2, BOARD_SZ / vh2);
+      var dw = vw2 * scale, dh = vh2 * scale;
+      ctx.drawImage(video, (BOARD_SZ - dw) / 2, HUD_H + (BOARD_SZ - dh) / 2, dw, dh);
+      ctx.fillStyle = "rgba(9,14,26,0.72)";
+      ctx.fillRect(0, H - 38, W, 38);
+      ctx.font = "700 15px system-ui, sans-serif";
+      ctx.fillStyle = "#fde047";
+      ctx.textAlign = "center";
+      ctx.fillText("وجّه البث على رقعة الشطرنج ليتم قصّها تلقائيًا…", W / 2, H - 19);
+      return;
+    }
+
+    // Fallback: crisp digital board + arrow
+    var sqSz = BOARD_SZ / 8;
+    for (var r = 0; r < 8; r++) {
+      for (var c = 0; c < 8; c++) {
+        ctx.fillStyle = (r + c) % 2 === 0 ? "#cbd5e1" : "#475569";
+        ctx.fillRect(c * sqSz, HUD_H + r * sqSz, sqSz, sqSz);
+        var sq = cellToSquare(c, r);
+        var piece = state.pos[sq];
+        if (piece) {
+          var glyph = GLYPH[piece.type] || piece.type;
+          ctx.font = "700 44px serif";
+          ctx.textAlign = "center";
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = piece.color === "w" ? "#0f172a" : "#e2e8f0";
+          ctx.strokeText(glyph, c * sqSz + sqSz / 2, HUD_H + r * sqSz + sqSz / 2 + 2);
+          ctx.fillStyle = piece.color === "w" ? "#ffffff" : "#090e1a";
+          ctx.fillText(glyph, c * sqSz + sqSz / 2, HUD_H + r * sqSz + sqSz / 2 + 2);
+        }
+      }
+    }
+    if (safeBest) {
+      var c1 = displayCell(FILES.indexOf(safeBest.from[0]), parseInt(safeBest.from[1], 10));
+      var c2 = displayCell(FILES.indexOf(safeBest.to[0]), parseInt(safeBest.to[1], 10));
+      drawPipArrow(
+        ctx,
+        (c1.col + 0.5) * sqSz, HUD_H + (c1.row + 0.5) * sqSz,
+        (c2.col + 0.5) * sqSz, HUD_H + (c2.row + 0.5) * sqSz,
+        false, !!(meta && meta.mate)
+      );
+    }
+  }
+
+  function closePip() {
+    if (state.pipTimer) { clearInterval(state.pipTimer); state.pipTimer = null; }
+    state.pipActive = false;
+    var btn = $("btnPip");
+    if (btn) {
+      btn.classList.remove("active");
+      btn.textContent = "🪟 نافذة عائمة (PiP)";
+    }
+    if (document.pictureInPictureElement) {
+      try { document.exitPictureInPicture(); } catch (e) {}
+    }
+  }
+
+  function togglePip() {
+    if (state.pipActive || document.pictureInPictureElement) {
+      closePip();
+      setStatus("تم إغلاق النافذة العائمة.");
+      return;
+    }
+    if (!document.pictureInPictureEnabled || !HTMLVideoElement.prototype.requestPictureInPicture) {
+      setStatus("المتصفح الحالي لا يدعم النافذة العائمة (Picture-in-Picture). جرّب Chrome أو Edge على الكمبيوتر أو أندرويد.", "warn");
+      return;
+    }
+    if (!state.pipCanvas) {
+      state.pipCanvas = document.createElement("canvas");
+      state.pipCanvas.width = 520;
+      state.pipCanvas.height = 584;
+      state.pipCtx = state.pipCanvas.getContext("2d");
+    }
+    if (!state.pipVideo) {
+      state.pipVideo = document.createElement("video");
+      state.pipVideo.muted = true;
+      state.pipVideo.playsInline = true;
+      state.pipVideo.autoplay = true;
+      state.pipVideo.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-9999px;";
+      document.body.appendChild(state.pipVideo);
+      state.pipVideo.addEventListener("leavepictureinpicture", function () {
+        closePip();
+      });
+    }
+    renderPipFrame();
+    if (!state.pipVideo.srcObject && state.pipCanvas.captureStream) {
+      state.pipVideo.srcObject = state.pipCanvas.captureStream(12);
+    }
+    state.pipVideo.play().then(function () {
+      return state.pipVideo.requestPictureInPicture();
+    }).then(function () {
+      state.pipActive = true;
+      var btn = $("btnPip");
+      if (btn) {
+        btn.classList.add("active");
+        btn.textContent = "🪟 إغلاق العائمة";
+      }
+      if (state.pipTimer) clearInterval(state.pipTimer);
+      state.pipTimer = setInterval(renderPipFrame, 160);
+      setStatus("🪟 النافذة العائمة مفعّلة! يمكنك الآن الانتقال لتطبيق الشطرنج وستبقى الرقعة والأسهم ظاهرة فوق الشاشة.");
+    }).catch(function () {
+      closePip();
+      setStatus("تعذّر فتح النافذة العائمة — تأكد من السماح بالنافذة المنبثقة أو جرّب الضغط مجددًا.", "warn");
+    });
+  }
+
   function stopLive(silent) {
+    if (state.pipActive) closePip();
     if (state.liveTimer) { clearTimeout(state.liveTimer); state.liveTimer = null; }
     if (state.camStream) {
       state.camStream.getTracks().forEach(function (t) { t.stop(); });
@@ -1411,6 +1673,8 @@
         $("btnFlipTurn").click();
       } else if (k === "r") {
         recalculateDeep();
+      } else if (k === "p") {
+        togglePip();
       } else if (k === "z") {
         $("btnUndo").click();
       } else if (k === "l" && state.camStream) {
@@ -1456,6 +1720,7 @@
     $("btnScreen").addEventListener("click", function () { startLiveStream("screen"); });
     $("btnDemo").addEventListener("click", function () { loadDemo(state.demoIdx); });
 
+    $("btnPip").addEventListener("click", togglePip);
     $("btnLockQuad").addEventListener("click", toggleLockQuad);
     $("btnFreeze").addEventListener("click", function () {
       var cv = captureVideoFrame(1100);

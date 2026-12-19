@@ -991,3 +991,19 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   border-color: rgba(248, 113, 113, 0.5);
   color: var(--red);
 }
+
+.btn.pip-btn {
+  border-color: rgba(250, 204, 21, 0.55);
+  color: #fde047;
+  background: rgba(250, 204, 21, 0.12);
+}
+.btn.pip-btn:hover:not(:disabled) {
+  background: rgba(250, 204, 21, 0.22);
+  border-color: #facc15;
+}
+.btn.pip-btn.active {
+  background: linear-gradient(135deg, #f59e0b, #eab308);
+  color: #090e1a;
+  border-color: #fde047;
+  font-weight: 800;
+}

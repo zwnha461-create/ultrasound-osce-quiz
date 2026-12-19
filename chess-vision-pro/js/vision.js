@@ -623,6 +623,10 @@
       var mx = sx / comp.length / N, my = sy / comp.length / N;
       var centrality = 1 - Math.min(1, Math.abs(mx - 0.5) * 1.7 + Math.abs(my - 0.55) * 0.8);
       var score = comp.length * (0.35 + 0.65 * centrality);
+      // A component glued to the left/right rim is usually the neighbouring
+      // piece bleeding into this cell, not this cell's own piece.
+      if (minX <= 3 || maxX >= N - 4) score *= 0.45;
+      if (Math.abs(mx - 0.5) > 0.22) score *= 0.5;
       if (maxX - minX < N * 0.14 || maxY - minY < N * 0.24) score *= 0.25;
       if (score > bestScore) { bestScore = score; best = comp; }
     }
@@ -707,6 +711,42 @@
     if (filledCount <= count * 3.2) mask = filledMask;
     mask = erodeMask(mask, N, 1);
     mask = bestPieceComponent(mask, N);
+    // Opening on the filled silhouette severs thin bridges to neighbouring
+    // pieces / board-edge strips that merged through the base row. Only
+    // when the silhouette spans (nearly) the whole cell width — applied
+    // unconditionally it eats the thin outlines of white pieces.
+    var spanMinX = N, spanMaxX = -1;
+    for (var sy2 = 0; sy2 < N; sy2++) for (var sx2 = 0; sx2 < N; sx2++) {
+      if (!mask[sy2 * N + sx2]) continue;
+      if (sx2 < spanMinX) spanMinX = sx2;
+      if (sx2 > spanMaxX) spanMaxX = sx2;
+    }
+    if (spanMaxX - spanMinX + 1 >= N * 0.95) {
+      var openedMask = bestPieceComponent(erodeMask(mask, N, 1), N);
+      var openedCount2 = 0;
+      for (var oi2 = 0; oi2 < N * N; oi2++) if (openedMask[oi2]) openedCount2++;
+      if (openedCount2 > N * N * 0.02) mask = dilateMask(openedMask, N, 1);
+    }
+
+    // Drop side strips separated from the piece body in the upper half
+    // (board-edge/bezel or neighbour bleed joined only through the base).
+    var upperMask = new Uint8Array(N * N);
+    for (var uy = 0; uy < N * 0.72; uy++) for (var ux = 0; ux < N; ux++) {
+      upperMask[uy * N + ux] = mask[uy * N + ux];
+    }
+    var upperComp = bestPieceComponent(upperMask, N);
+    var uMinX = N, uMaxX = -1;
+    for (var uy2 = 0; uy2 < N; uy2++) for (var ux2 = 0; ux2 < N; ux2++) {
+      if (!upperComp[uy2 * N + ux2]) continue;
+      if (ux2 < uMinX) uMinX = ux2;
+      if (ux2 > uMaxX) uMaxX = ux2;
+    }
+    if (uMaxX >= 0) {
+      for (var cy3 = 0; cy3 < N; cy3++) for (var cx3 = 0; cx3 < N; cx3++) {
+        if (cx3 < uMinX - 2 || cx3 > uMaxX + 2) mask[cy3 * N + cx3] = 0;
+      }
+      mask = bestPieceComponent(mask, N);
+    }
 
     var minX = N, maxX = -1, minY = N, maxY = -1;
     var interiorLums = [];
@@ -766,6 +806,29 @@
       }
       grid.push(grow);
     }
+    // Internal detail (outline strokes on white pieces, light lines on
+    // black pieces) in the same bbox-normalised 20x20 frame.
+    var detailGrid = [];
+    for (var dy3 = 0; dy3 < 20; dy3++) {
+      var drow = [];
+      var dsy0 = minY + (maxY - minY + 1) * dy3 / 20;
+      var dsy1 = minY + (maxY - minY + 1) * (dy3 + 1) / 20;
+      for (var dx3 = 0; dx3 < 20; dx3++) {
+        var dsx0 = minX + (maxX - minX + 1) * dx3 / 20;
+        var dsx1 = minX + (maxX - minX + 1) * (dx3 + 1) / 20;
+        var dhit = 0, dtot = 0;
+        for (var dyy = Math.floor(dsy0); dyy < Math.ceil(dsy1); dyy++) {
+          for (var dxx = Math.floor(dsx0); dxx < Math.ceil(dsx1); dxx++) {
+            if (!mask[dyy * N + dxx]) continue;
+            dtot++;
+            var dl = lums[dyy * N + dxx];
+            if (brightScore > 142 ? dl < 135 : dl > 145) dhit++;
+          }
+        }
+        drow.push(dtot && dhit / dtot > 0.35 ? 1 : 0);
+      }
+      detailGrid.push(drow);
+    }
 
     // Shape descriptors
     function rowFill(ry) {
@@ -813,6 +876,11 @@
     var bodySpan = 0;
     for (var by2 = 9; by2 < 16; by2++) bodySpan += rowSpan(by2) / 7;
     var crownFlare = crownSpan - bodySpan;
+    // Top width profile: king = narrow cross then wide crown, queen =
+    // medium crown then flare, rook = flat wide top from row 0, knight =
+    // tiny ear widening gradually, bishop = narrow point widening slowly.
+    var prof = [];
+    for (var py = 0; py < 8; py++) prof.push(rowFill(py));
 
     var scored = ["k", "q", "r", "b", "n", "p"].map(function (type) {
       var iou = 0;
@@ -842,30 +910,40 @@
         // otherwise make every knight/bishop/queen look king-like.
         if (centerTop >= 6 && sideTop <= 5 && topSpan < 0.65) score += 0.08;
         else score -= 0.13;
-        if (asym > 0.12) score -= 0.08;
+        if (asym > 0.12) score -= 0.16;
         if (topFill > 0.58) score -= 0.08;
+        if (prof[0] <= 0.30 && prof[1] <= 0.35 && prof[3] <= 0.50 && Math.max(prof[5], prof[6]) >= 0.80) score += 0.17;
+        if (prof[0] >= 0.45) score -= 0.10;
       } else if (type === "q") {
         if (topTrans >= 6) score += 0.05;
         if (crownFlare > 0.18) score += 0.09;
         if (hFrac >= 0.80) score += 0.03;
-        if (asym > 0.16) score -= 0.05;
+        if (asym > 0.14) score -= 0.14;
+        if (prof[0] >= 0.32 && prof[0] <= 0.58 && prof[4] >= 0.92) score += 0.15;
+        if (prof[0] <= 0.20) score -= 0.08;
       } else if (type === "r") {
         if (topFill > 0.55) score += 0.05;
         if (topSpan < 0.58) score -= 0.06;
         if (crownFlare > 0.32) score -= 0.07;
+        if (asym > 0.14) score -= 0.14;
         if (hFrac >= 0.84) score -= 0.06;
       } else if (type === "n") {
         if (asym > 0.10) score += 0.11;
         else score -= 0.03;
+        if (prof[0] <= 0.22 && prof[4] >= 0.58) score += 0.09;
+        if (prof[0] >= 0.45) score -= 0.13;
       } else if (type === "b") {
         if (centerTop >= 4 && topSpan >= 0.25 && topSpan < 0.80) score += 0.03;
         if (hFrac >= 0.76) score += 0.04;
         if (hFrac <= 0.72) score -= 0.11;
         if (topFill > 0.62) score -= 0.06;
+        if (asym > 0.14) score -= 0.12;
+        if (prof[0] <= 0.30 && prof[4] <= 0.48 && prof[6] >= 0.58) score += 0.14;
       } else if (type === "p") {
         if (hFrac <= 0.73) score += 0.07;
         if (wFrac <= 0.58) score += 0.03;
         if (hFrac >= 0.80) score -= 0.11;
+        if (asym > 0.16) score -= 0.10;
       }
       return { type: type, score: score };
     }).sort(function (a, b) { return b.score - a.score; });
@@ -883,7 +961,11 @@
       asym: asym,
       topSpan: topSpan,
       centerTop: centerTop,
-      sideTop: sideTop
+      sideTop: sideTop,
+      maskGrid: grid.map(function (row) {
+        return Array.prototype.map.call(row, function (v) { return v > 0.3 ? 1 : 0; });
+      }),
+      detailGrid: detailGrid
     };
   }
 
@@ -922,7 +1004,109 @@
     }
   }
 
-  function classifyGrid(img, boxOrQuad) {
+  /* Global type assignment for one colour.
+   * Greedy demotion used to sacrifice the true knight (smallest score loss)
+   * while a phantom neighbour-bleed "knight" kept its slot. Instead choose
+   * every cell's type jointly: maximise total score subject to piece-count
+   * limits (K=1, Q<=1, R/B/N<=2, P<=8, no pawns on edge ranks), with an
+   * explicit "empty" option so bleed artefacts can be dropped. Exact DP
+   * over count states (2*2*3*3*3*9 = 972 states, <=16 cells). */
+  function assignTypes(grid, color) {
+    var TYPES = ["k", "q", "r", "b", "n", "p"];
+    var LIMITS = { k: 1, q: 1, r: 2, b: 2, n: 2, p: 8 };
+    var cells = [];
+    for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
+      var cell = grid[r][c];
+      if (cell && cell.color === color) cells.push({ r: r, c: c, cell: cell });
+    }
+    if (!cells.length) return;
+    var meanRow = cells.reduce(function (a, it) { return a + it.r; }, 0) / cells.length;
+    var homeRow = meanRow > 3.5 ? 7 : 0;
+    function emptyScore(cell) {
+      var s = 0.46;
+      if (cell.wFrac < 0.30 || cell.asym > 0.45) s += 0.12; // bleed artefact
+      if (cell.conf > 0.72 && cell.wFrac > 0.40) s -= 0.10; // clearly a piece
+      return s;
+    }
+    function keyOf(counts) { return counts.join(","); }
+    var dp = {};
+    dp[keyOf([0, 0, 0, 0, 0, 0])] = { total: 0, counts: [0, 0, 0, 0, 0, 0], picks: [] };
+    cells.forEach(function (item) {
+      var next = {};
+      var scoreOf = {};
+      item.cell.scores.forEach(function (s) { scoreOf[s.type] = s.score; });
+      Object.keys(dp).forEach(function (key) {
+        var state = dp[key];
+        // Option: empty
+        var eKey = key;
+        var eTotal = state.total + emptyScore(item.cell);
+        if (!next[eKey] || eTotal > next[eKey].total) {
+          next[eKey] = { total: eTotal, counts: state.counts, picks: state.picks.concat([null]) };
+        }
+        TYPES.forEach(function (t, ti) {
+          if (state.counts[ti] >= LIMITS[t]) return;
+          if (t === "p" && (item.r === 0 || item.r === 7)) return;
+          var counts = state.counts.slice(); counts[ti]++;
+          var k2 = keyOf(counts);
+          var total = state.total + (scoreOf[t] != null ? scoreOf[t] : 0);
+          // Soft positional prior: an uncastled/back-rank king is far more
+          // common in photographed puzzles than a king on f3 while a
+          // king-shaped piece sits on e1.
+          if (t === "k") {
+            if (item.r === homeRow) total += 0.07;
+            else if (Math.abs(item.r - homeRow) === 1) total += 0.03;
+            if (item.c === 3 || item.c === 4) total += 0.06;
+            else if (item.c === 2 || item.c === 5 || item.c === 6) total += 0.03;
+          }
+          if (!next[k2] || total > next[k2].total) {
+            next[k2] = { total: total, counts: counts, picks: state.picks.concat([t]) };
+          }
+        });
+      });
+      dp = next;
+    });
+    var best = null;
+    Object.keys(dp).forEach(function (key) {
+      var state = dp[key];
+      var total = state.total + (state.counts[0] === 1 ? 0.12 : -0.12); // exactly one king
+      // Structural completeness: bishop/rook/knight pairs and a queen are
+      // the norm in photographed puzzles; tiny bonuses break near-ties
+      // toward the complete set instead of a duplicated/missing type.
+      if (state.counts[3] === 2) total += 0.08;
+      if (state.counts[2] === 2) total += 0.04;
+      if (state.counts[4] === 2) total += 0.04;
+      if (state.counts[1] === 1) total += 0.02;
+      if (!best || total > best.total) best = { total: total, counts: state.counts, picks: state.picks };
+    });
+    var finalCounts = {};
+    TYPES.forEach(function (t, ti) { finalCounts[t] = best.counts[ti]; });
+    cells.forEach(function (item, i) {
+      var pick = best.picks[i];
+      var cell = item.cell;
+      if (!pick) { grid[item.r][item.c] = null; return; }
+      var scoreOf = {};
+      cell.scores.forEach(function (s) { scoreOf[s.type] = s.score; });
+      if (cell.rawType == null) {
+        cell.rawType = cell.type; cell.rawConf = cell.conf; cell.rawMargin = cell.margin;
+      }
+      cell.type = pick;
+      cell.conf = scoreOf[pick];
+      // Margin against the best alternative that the count limits still
+      // allow (or empty): global context is real evidence, so a queen
+      // forced by elimination is not "uncertain" merely because the raw
+      // knight template scored higher on a full knight quota.
+      var alt = emptyScore(cell);
+      TYPES.forEach(function (t) {
+        if (t === pick) return;
+        if (finalCounts[t] >= LIMITS[t] && t !== "p") return;
+        if (t === "p" && (item.r === 0 || item.r === 7)) return;
+        if (scoreOf[t] != null && scoreOf[t] > alt) alt = scoreOf[t];
+      });
+      cell.margin = cell.conf - alt;
+    });
+  }
+
+  function classifyGrid(img, boxOrQuad, opts) {
     var quad = boxOrQuad.quad || quadFromBox(boxOrQuad);
     var H = computeHomography(quad);
     var grid = [], occupied = 0;
@@ -945,106 +1129,15 @@
     // Adaptive illumination-invariant white/black clustering
     clusterPieceColors(grid);
 
-    // Enforce chess structural invariants: 1 king per color, <=8 pawns, no pawns on rank 1/8
-    ["w", "b"].forEach(function (color) {
-      var kings = [];
-      for (var r = 0; r < 8; r++) {
-        for (var c = 0; c < 8; c++) {
-          var cr = grid[r][c];
-          if (cr && cr.color === color && cr.type === "k") kings.push(cr);
-        }
-      }
-      if (kings.length > 1) {
-        kings.sort(function (a, b) { return b.conf - a.conf; });
-        kings.slice(1).forEach(function (k) {
-          var alt = k.scores.filter(function (s) { return s.type !== "k"; })[0];
-          k.type = alt.type; k.margin = 0;
-        });
-      } else if (kings.length === 0) {
-        // Missing king was probably misread as queen/knight. Prefer a tall
-        // queen-like piece near its own back edge over a mid-board knight
-        // whose blob template merely resembles a king.
-        var rowSum = 0, rowN = 0;
-        for (var rr0 = 0; rr0 < 8; rr0++) for (var cc0 = 0; cc0 < 8; cc0++) {
-          var pc0 = grid[rr0][cc0];
-          if (pc0 && pc0.color === color) { rowSum += rr0; rowN++; }
-        }
-        var ownEdge = rowN && rowSum / rowN > 3.5 ? 7 : 0;
-        var bestK = null;
-        for (var r2 = 0; r2 < 8; r2++) {
-          for (var c2 = 0; c2 < 8; c2++) {
-            var cr2 = grid[r2][c2];
-            if (!cr2 || cr2.color !== color || cr2.hFrac < 0.74) continue;
-            var ks = cr2.scores.filter(function (s) { return s.type === "k"; })[0];
-            if (!ks) continue;
-            var edgeDist = Math.abs(r2 - ownEdge);
-            var candScore = ks.score + cr2.hFrac * 0.08 - (cr2.asym || 0) * 0.10 +
-              0.18 * (1 - edgeDist / 7) +
-              (cr2.type === "q" ? 0.16 : cr2.type === "n" ? 0.04 : 0) +
-              ((cr2.sideTop || 99) <= 14 ? 0.08 : 0);
-            if (!bestK || candScore > bestK.score) bestK = { res: cr2, score: candScore };
-          }
-        }
-        if (bestK && bestK.score > 0.35) { bestK.res.type = "k"; bestK.res.margin = 0; }
-      }
-
-      // Board-level piece-count assignment: a third bishop/rook/knight or a
-      // second queen is usually a misread pawn/knight. Demote the excess
-      // piece with the smallest score loss to an under-filled type, and
-      // flag it uncertain (promotions remain possible via manual correction).
-      var LIMITS = { q: 1, r: 2, b: 2, n: 2, p: 8 };
-      for (var guard = 0; guard < 10; guard++) {
-        var counts = { q: 0, r: 0, b: 0, n: 0, p: 0, k: 0 };
-        for (var gr = 0; gr < 8; gr++) for (var gc = 0; gc < 8; gc++) {
-          var gp = grid[gr][gc];
-          if (gp && gp.color === color) counts[gp.type]++;
-        }
-        var move = null;
-        for (var mr = 0; mr < 8; mr++) for (var mc = 0; mc < 8; mc++) {
-          var mp = grid[mr][mc];
-          if (!mp || mp.color !== color || !LIMITS[mp.type] || counts[mp.type] <= LIMITS[mp.type]) continue;
-          var curScore = mp.scores.filter(function (x) { return x.type === mp.type; })[0];
-          mp.scores.forEach(function (alt) {
-            if (alt.type === mp.type || alt.type === "k") return;
-            if (counts[alt.type] >= LIMITS[alt.type]) return;
-            if (alt.type === "p" && (mr === 0 || mr === 7)) return;
-            var loss = (curScore ? curScore.score : mp.conf) - alt.score;
-            if (loss > 0.20 || alt.score < 0.52) return;
-            if (!move || loss < move.loss) move = { res: mp, type: alt.type, loss: loss };
-          });
-        }
-        if (!move) break;
-        move.res.type = move.type;
-        move.res.margin = 0;
-      }
-
-      // No pawns on top/bottom ranks (r===0 or r===7)
-      for (var c3 = 0; c3 < 8; c3++) {
-        [0, 7].forEach(function (rr) {
-          var pr = grid[rr][c3];
-          if (pr && pr.color === color && pr.type === "p") {
-            var alt = pr.scores.filter(function (s) { return s.type !== "p" && s.type !== "k"; })[0];
-            if (alt) { pr.type = alt.type; pr.margin = Math.min(pr.margin, 0.03); }
-          }
-        });
-      }
-
-      // Max 8 pawns per side
-      var pawns = [];
-      for (var r4 = 0; r4 < 8; r4++) {
-        for (var c4 = 0; c4 < 8; c4++) {
-          var pr2 = grid[r4][c4];
-          if (pr2 && pr2.color === color && pr2.type === "p") pawns.push(pr2);
-        }
-      }
-      if (pawns.length > 8) {
-        pawns.sort(function (a, b) { return a.conf - b.conf; });
-        pawns.slice(0, pawns.length - 8).forEach(function (p) {
-          var alt = p.scores.filter(function (s) { return s.type !== "p" && s.type !== "k"; })[0];
-          if (alt) { p.type = alt.type; p.margin = 0; }
-        });
-      }
-    });
+    // Joint type assignment under piece-count limits (see assignTypes).
+    if (!opts || !opts.raw) {
+      assignTypes(grid, "w");
+      assignTypes(grid, "b");
+    }
+    occupied = 0;
+    for (var or2 = 0; or2 < 8; or2++) for (var oc2 = 0; oc2 < 8; oc2++) {
+      if (grid[or2][oc2]) occupied++;
+    }
 
     return { grid: grid, occupied: occupied };
   }
@@ -1122,8 +1215,8 @@
     return score;
   }
 
-  function evalQuad(img, quad, ChessCtor) {
-    var cg = classifyGrid(img, { quad: quad });
+  function evalQuad(img, quad, ChessCtor, preGrid) {
+    var cg = preGrid || classifyGrid(img, { quad: quad });
     var sW = orientationScore(cg.grid, "w", ChessCtor);
     var sB = orientationScore(cg.grid, "b", ChessCtor);
     var orient = sW >= sB ? "w" : "b";
@@ -1143,7 +1236,7 @@
     cg.grid.forEach(function (row) {
       row.forEach(function (res) {
         if (res) {
-          q += Math.min(res.margin, 0.2) + Math.min(res.conf, 0.8) * 0.2;
+          q += Math.min(res.rawMargin != null ? res.rawMargin : res.margin, 0.2) + Math.min(res.rawConf != null ? res.rawConf : res.conf, 0.8) * 0.2;
           if (res.color === "w") nw++; else nb++;
           if (res.type === "k") { if (res.color === "w") wk++; else bk++; }
           counts[res.color][res.type] = (counts[res.color][res.type] || 0) + 1;
@@ -1184,6 +1277,114 @@
     };
   }
 
+  /* Ensemble over nearby quads: classification of a photographed board is
+   * extremely sensitive to a 2px grid shift (neighbour bleed flips piece
+   * types), so no single quad is trustworthy. Classify the board under
+   * ~10 nearby quads (detected, refined, small shifts/scales), average the
+   * per-square type scores weighted by board alignment, then run the
+   * global count-constrained assignment once on the averaged evidence. */
+  function candidateQuads(img, baseQuad, live) {
+    var bb = quadBounds(baseQuad);
+    var cell = Math.max(bb.w, bb.h) / 8;
+    var cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
+    var quads = [baseQuad, refineQuadFull(img, baseQuad)];
+    var shifts = live
+      ? [[0.03, 0], [-0.03, 0], [0, 0.03], [0, -0.03]]
+      : [[0.03, 0], [-0.03, 0], [0, 0.03], [0, -0.03],
+         [0.02, 0.02], [-0.02, -0.02], [0.02, -0.02], [-0.02, 0.02]];
+    shifts.forEach(function (sh) {
+      quads.push(baseQuad.map(function (p) {
+        return { x: p.x + sh[0] * cell, y: p.y + sh[1] * cell };
+      }));
+    });
+    if (!live) [0.99, 1.01].forEach(function (s) {
+      quads.push(baseQuad.map(function (p) {
+        return { x: cx + (p.x - cx) * s, y: cy + (p.y - cy) * s };
+      }));
+    });
+    return quads;
+  }
+
+  function ensembleGrid(img, baseQuad, live) {
+    var quads = candidateQuads(img, baseQuad, live);
+    var agg = [], totalW = 0;
+    for (var r = 0; r < 8; r++) { agg.push([]); for (var c = 0; c < 8; c++) agg[r].push(null); }
+    quads.forEach(function (q) {
+      var bs = boardScoreQuad(img, q);
+      var cg = classifyGrid(img, { quad: q }, { raw: true });
+      // Weight by how well this quad's reading hangs together, not just
+      // board alignment: confident margins and legal piece counts.
+      var qScore = 0, counts = { w: {}, b: {} };
+      cg.grid.forEach(function (row) {
+        row.forEach(function (res) {
+          if (!res) return;
+          qScore += Math.min(res.margin, 0.2) + Math.min(res.conf, 0.8) * 0.2;
+          counts[res.color][res.type] = (counts[res.color][res.type] || 0) + 1;
+        });
+      });
+      ["w", "b"].forEach(function (color) {
+        var cc = counts[color];
+        qScore -= Math.max(0, (cc.q || 0) - 1) + Math.max(0, (cc.r || 0) - 2) +
+                  Math.max(0, (cc.b || 0) - 2) + Math.max(0, (cc.n || 0) - 2) +
+                  Math.abs((cc.k || 0) - 1) * 1.5;
+      });
+      var w = Math.max(0.2, Math.min(1, bs.score / 80)) * Math.max(0.25, Math.min(1.6, qScore / 9));
+      totalW += w;
+      for (var r2 = 0; r2 < 8; r2++) for (var c2 = 0; c2 < 8; c2++) {
+        var res = cg.grid[r2][c2];
+        if (!res) continue;
+        var a = agg[r2][c2];
+        if (!a) a = agg[r2][c2] = { occ: 0, scores: {}, bright: 0, h: 0, wf: 0, asym: 0 };
+        a.occ += w;
+        a.bright += res.brightScore * w;
+        a.h += res.hFrac * w; a.wf += res.wFrac * w; a.asym += res.asym * w;
+        res.scores.forEach(function (s) {
+          a.scores[s.type] = (a.scores[s.type] || 0) + s.score * w;
+        });
+      }
+    });
+    var grid = [], occupied = 0;
+    for (var r3 = 0; r3 < 8; r3++) {
+      grid.push([]);
+      for (var c3 = 0; c3 < 8; c3++) {
+        var a2 = agg[r3][c3];
+        if (!a2 || a2.occ / totalW < 0.25) { grid[r3].push(null); continue; }
+        var occFrac = a2.occ / totalW;
+        var factor = 0.75 + 0.25 * occFrac;
+        var scores = Object.keys(a2.scores).map(function (t) {
+          return { type: t, score: a2.scores[t] / a2.occ * factor };
+        }).sort(function (x, y) { return y.score - x.score; });
+        var bright = a2.bright / a2.occ;
+        grid[r3].push({
+          type: scores[0].type,
+          color: bright > 142 ? "w" : "b",
+          brightScore: bright,
+          conf: scores[0].score,
+          margin: scores[0].score - (scores[1] ? scores[1].score : 0),
+          scores: scores,
+          hFrac: a2.h / a2.occ,
+          wFrac: a2.wf / a2.occ,
+          asym: a2.asym / a2.occ,
+          occFrac: occFrac
+        });
+        occupied++;
+      }
+    }
+    clusterPieceColors(grid);
+    assignTypes(grid, "w");
+    assignTypes(grid, "b");
+    occupied = 0;
+    for (var r4 = 0; r4 < 8; r4++) for (var c4 = 0; c4 < 8; c4++) {
+      if (grid[r4][c4]) occupied++;
+    }
+    return { grid: grid, occupied: occupied };
+  }
+
+  function ensembleEval(img, baseQuad, ChessCtor, live) {
+    var cg = ensembleGrid(img, baseQuad, live);
+    return evalQuad(img, baseQuad, ChessCtor, cg);
+  }
+
   function bestOfQuad(img, quad, ChessCtor) {
     var plain = evalQuad(img, quad, ChessCtor);
     var refined = evalQuad(img, refineQuadFull(img, quad), ChessCtor);
@@ -1194,7 +1395,7 @@
     ChessCtor = ChessCtor || (typeof root.Chess !== "undefined" ? root.Chess : null);
     var best = null, usedFallback = false;
     var box = detectBoard(img);
-    if (box) best = bestOfQuad(img, quadFromBox(box), ChessCtor);
+    if (box) best = ensembleEval(img, quadFromBox(box), ChessCtor, false);
 
     if (best && (best.bad || best.quality < 5.5)) {
       var q0 = best.quad;
@@ -1226,16 +1427,6 @@
       return null;
     }
 
-    // Micro sub-cell alignment polish
-    var bb = quadBounds(best.quad), cell = Math.max(bb.w, bb.h) / 8;
-    [[0.025, 0], [-0.025, 0], [0, 0.025], [0, -0.025]].forEach(function (sh) {
-      var shifted = best.quad.map(function (p) {
-        return { x: p.x + sh[0] * cell, y: p.y + sh[1] * cell };
-      });
-      var ev = evalQuad(img, shifted, ChessCtor);
-      if (ev.quality > best.quality + 0.02) best = ev;
-    });
-
     best.box = quadBounds(best.quad);
     best.usedFallback = usedFallback;
     return best;
@@ -1246,9 +1437,63 @@
     ChessCtor = ChessCtor || (typeof root.Chess !== "undefined" ? root.Chess : null);
     var box = detectBoard(img);
     if (!box) return null;
-    var ev = bestOfQuad(img, quadFromBox(box), ChessCtor);
+    var ev = ensembleEval(img, quadFromBox(box), ChessCtor, true);
     ev.box = quadBounds(ev.quad);
     return ev;
+  }
+
+  /* Temporal vote tracker for live frames.
+   * A single live frame jitters (one square flips type/colour), and the old
+   * logic re-analysed whenever two consecutive frames were 88% similar, so
+   * the suggested move jumped every second. Instead accumulate decaying
+   * per-square votes across frames and only expose a consensus position
+   * once it is stable and well supported. */
+  function createVoteTracker() {
+    var votes = {};   // sq -> { "wN"|"bq"|"" : weight }
+    var frames = 0;
+    var lastKey = null, streak = 0;
+    function add(pos, weight) {
+      frames++;
+      var w = weight == null ? 1 : Math.max(0.5, Math.min(1.3, weight));
+      for (var r = 1; r <= 8; r++) for (var c = 0; c < 8; c++) {
+        var sq = FILES[c] + r;
+        var cell = votes[sq] || (votes[sq] = {});
+        Object.keys(cell).forEach(function (k) {
+          cell[k] *= 0.80;
+          if (cell[k] < 0.01) delete cell[k];
+        });
+        var piece = pos[sq] ? pos[sq].color + pos[sq].type : "";
+        cell[piece] = (cell[piece] || 0) + w;
+      }
+      var consensus = {}, supportSum = 0, supportN = 0;
+      Object.keys(votes).forEach(function (sq) {
+        var cell = votes[sq], bestK = "", bestV = -1, total = 0;
+        Object.keys(cell).forEach(function (k) {
+          total += cell[k];
+          if (cell[k] > bestV) { bestV = cell[k]; bestK = k; }
+        });
+        if (bestK) {
+          consensus[sq] = { color: bestK[0], type: bestK[1] };
+          supportSum += total ? bestV / total : 0;
+          supportN++;
+        }
+      });
+      var key = Object.keys(consensus).sort().map(function (sq) {
+        return sq + consensus[sq].color + consensus[sq].type;
+      }).join(" ");
+      if (key === lastKey) streak++; else { lastKey = key; streak = 1; }
+      var support = supportN ? supportSum / supportN : 0;
+      return {
+        pos: consensus,
+        key: key,
+        frames: frames,
+        streak: streak,
+        support: support,
+        ready: frames >= 4 && streak >= 2 && support >= 0.60
+      };
+    }
+    function reset() { votes = {}; frames = 0; lastKey = null; streak = 0; }
+    return { add: add, reset: reset };
   }
 
   var api = {
@@ -1262,11 +1507,15 @@
     gridLineScore: gridLineScore,
     refineQuadFull: refineQuadFull,
     classifyGrid: classifyGrid,
+    classifyCell: classifyCell,
     gridToPos: gridToPos,
     posToFen: posToFen,
     orientationScore: orientationScore,
     recognizeImage: recognizeImage,
-    recognizeLiveFrame: recognizeLiveFrame
+    recognizeLiveFrame: recognizeLiveFrame,
+    ensembleGrid: ensembleGrid,
+    assignTypes: assignTypes,
+    createVoteTracker: createVoteTracker
   };
 
   if (typeof module !== "undefined" && module.exports) {

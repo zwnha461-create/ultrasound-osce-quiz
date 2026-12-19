@@ -61,6 +61,8 @@
     liveScans: 0,
     liveBest: null,
     stableCount: 0,
+    voteTracker: null,
+    lockedKey: null,
     lastAnalyzedKey: null,
     hasPosition: false,
     demoIdx: 0
@@ -888,26 +890,32 @@
     state.photoQuad = res.quad.map(function (p) { return { x: p.x / cv.width, y: p.y / cv.height }; });
     drawArrows();
 
-    var fen = window.ChessVision.posToFen(res.pos, res.turn);
-    if (res.legal && (!state.liveBest || res.quality > state.liveBest.quality)) {
-      state.liveBest = { res: res, fen: fen, quality: res.quality, w: cv.width, h: cv.height };
+    // Temporal voting: accumulate per-square votes across frames and only
+    // trust the consensus once it is stable and well supported. A single
+    // jittery frame can no longer flip the suggested move.
+    if (!state.voteTracker) state.voteTracker = window.ChessVision.createVoteTracker();
+    var vote = state.voteTracker.add(res.pos, res.quality / 14);
+    var fen = window.ChessVision.posToFen(vote.pos, res.turn);
+    var consensusLegal = false;
+    try {
+      consensusLegal = new Chess().validate_fen(fen).valid &&
+        !new Chess(window.ChessVision.posToFen(vote.pos, res.turn === "w" ? "b" : "w")).in_check();
+    } catch (e) { consensusLegal = false; }
+    if (consensusLegal && (!state.liveBest || vote.support > state.liveBest.support)) {
+      state.liveBest = { pos: vote.pos, fen: fen, support: vote.support, res: res };
     }
 
-    // Stability is approximate: one jittery square must not reset the
-    // whole wait forever (that was the "جارٍ التثبيت" hang).
-    if (posSimilarity(res.pos, state.lastScanPos) >= 0.88) {
-      state.stableCount++;
-    } else {
-      state.stableCount = 1;
+    var deadline = state.liveScans >= 14; // ~10 seconds of detected board
+    var ready = consensusLegal && vote.ready;
+    // Hysteresis: once locked onto a position, a different consensus must
+    // be strongly and persistently supported before we switch to it.
+    if (ready && state.lockedKey && vote.key !== state.lockedKey &&
+        !(vote.streak >= 3 && vote.support >= 0.68)) {
+      ready = false;
     }
-    state.lastScanPos = res.pos;
-    state.lastScanFen = fen;
-
-    var deadline = state.liveScans >= 9; // ~7 seconds of detected board
-    var ready = res.legal && (state.stableCount >= 2 || deadline);
     if (!ready && deadline) {
       if (state.liveBest) {
-        res = state.liveBest.res;
+        vote = { pos: state.liveBest.pos, key: state.lockedKey || fen, support: state.liveBest.support };
         fen = state.liveBest.fen;
         ready = true;
       } else if (freezeLiveFrame()) {
@@ -915,10 +923,13 @@
       }
     }
     if (!ready) {
-      showBadge(res.legal ? "تم رصد الرقعة ✓ جارٍ التثبيت اللحظي…" : "رصدت الرقعة — ثبّت اليد قليلاً لقراءة أدق…", res.legal ? "" : "warn");
+      showBadge("تم رصد الرقعة ✓ جارٍ التثبيت بالتصويت… " +
+        Math.round(vote.support * 100) + "٪", consensusLegal ? "" : "warn");
       scheduleLiveTick();
       return;
     }
+    state.lockedKey = vote.key;
+    res = Object.assign({}, res, { pos: vote.pos });
 
     var key = fen + "|" + state.elo + "|" + (state.multiPv ? 3 : 1);
     if (key === state.lastAnalyzedKey || state.analyzing) {
@@ -999,6 +1010,8 @@
       state.liveBest = null;
       state.lastAnalyzedKey = null;
       state.stableCount = 0;
+      state.voteTracker = window.ChessVision.createVoteTracker();
+      state.lockedKey = null;
       showBadge("البث المباشر يعمل — وجّه الكاميرا على الرقعة");
       setStatus("البث المباشر اللحظي مفعّل: سيقرأ الرقعة تلقائيًا عند ثباتها ويرسم الدائرة والسهم فوق الفيديو مباشرة.");
       scheduleLiveTick();

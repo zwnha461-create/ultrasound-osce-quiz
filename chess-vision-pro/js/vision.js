@@ -769,6 +769,7 @@
     var darkMask = new Uint8Array(N * N);
     var brightMask = new Uint8Array(N * N);
     var lums = new Float32Array(N * N);
+    var dists = new Float32Array(N * N);
     for (var gy = 0; gy < N; gy++) {
       var fy = 0.03 + 0.94 * gy / (N - 1);
       for (var gx = 0; gx < N; gx++) {
@@ -778,6 +779,7 @@
         lums[gy * N + gx] = lm;
         var rowBg = bgAt(fy);
         var dLocal = colorDist(p, rowBg);
+        dists[gy * N + gx] = dLocal;
         var isPiece;
         if (highlighted || !refColors) {
           isPiece = dLocal > 28 || Math.abs(lm - luma(rowBg)) > 26;
@@ -803,6 +805,39 @@
     // every white pawn looked like a narrow bishop.
     mask = dilateMask(mask, N, 1);
     mask = bestPieceComponent(mask, N);
+    // On low-contrast themes (grey/brown) the colour-distance mask often
+    // swallows much of the square itself, so a black piece's filled
+    // silhouette is mostly light background and its brightScore flips it
+    // white (black queen read as white, Qxa8). The dark/bright core masks
+    // isolate the piece body: if one core dominates inside the mask,
+    // rebuild the silhouette from that core instead.
+    (function () {
+      var tot = 0, darkIn = 0, brightIn = 0;
+      for (var i = 0; i < N * N; i++) {
+        if (!mask[i]) continue;
+        tot++;
+        if (darkMask[i]) darkIn++;
+        if (brightMask[i]) brightIn++;
+      }
+      if (!tot) return;
+      var meanLum = 0;
+      for (var mi2 = 0; mi2 < N * N; mi2++) if (mask[mi2]) meanLum += lums[mi2];
+      meanLum /= tot;
+      var core = null;
+      // Only rebuild when the mask's overall brightness contradicts its
+      // dominant core — the signature of swallowed square background.
+      // Rebuilding unconditionally strips white pieces' dark outlines
+      // and hurts type recognition on themes that already worked.
+      if (darkIn > tot * 0.22 && (darkIn > brightIn * 1.35 || (meanLum > 148 && darkIn > brightIn * 0.85))) core = darkMask;
+      else if (brightIn > tot * 0.22 && brightIn > darkIn * 1.35 && meanLum < 130) core = brightMask;
+      if (!core) return;
+      var cm = bestPieceComponent(dilateMask(core, N, 1), N);
+      var cn = 0;
+      for (var j = 0; j < N * N; j++) if (cm[j]) cn++;
+      // Only swap when the core is a plausible piece, not a sliver or the
+      // whole cell (glare/highlight can make a bright core of the square).
+      if (cn > N * N * 0.03 && cn < tot * 0.92) mask = cm;
+    })();
     var count = 0;
     for (var mi = 0; mi < N * N; mi++) if (mask[mi]) count++;
     if (count / (N * N) < 0.032 || count / (N * N) > 0.84) return null;
@@ -878,9 +913,22 @@
     var hFrac = (maxY - minY + 1) / N * 0.94;
     if (hFrac < 0.28 || wFrac < 0.19) return null;
 
-    // Bright-core metric: 75th percentile of interior luminance (robust to dark outlines & glare)
+    // Bright-core metric: luminance of pixels that are clearly not the
+    // square background (large colour distance). Averaging the whole
+    // filled silhouette lets swallowed light-square background flip a
+    // black piece white on grey/brown themes.
+    var coreLums = [];
+    for (var ci = 0; ci < N * N; ci++) {
+      if (mask[ci] && dists[ci] > 38) coreLums.push(lums[ci]);
+    }
     var brightScore = lumSum / filled;
-    if (interiorLums.length >= 6) {
+    if (coreLums.length >= 12) {
+      coreLums.sort(function (a, b) { return a - b; });
+      // Median of the core: black pieces have a dark body with light
+      // detail lines, white pieces a light body with a dark outline;
+      // the median tracks the body, not the detail.
+      brightScore = coreLums[Math.floor(coreLums.length * 0.50)];
+    } else if (interiorLums.length >= 6) {
       interiorLums.sort(function (a, b) { return a - b; });
       var q75 = interiorLums[Math.floor(interiorLums.length * 0.72)];
       var q50 = interiorLums[Math.floor(interiorLums.length * 0.50)];
@@ -1098,8 +1146,44 @@
       c1 = s1 / n1;
     }
     var thresh = (c0 + c1) * 0.5;
+    // 2-means centres are pulled by glare-inflated black pieces (a black
+    // bishop under glare at 176 vs white at 204+), flipping them white.
+    // Choose the split by Otsu separation plus row consistency: armies
+    // occupy opposite board halves, so a threshold that puts one white
+    // piece alone in the black back rank is likely wrong.
+    (function () {
+      var rowsOf = [];
+      for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
+        if (grid[r][c]) rowsOf.push({ v: grid[r][c].brightScore, r: r });
+      }
+      var mean = vals.reduce(function (a, b) { return a + b; }, 0) / vals.length;
+      var totalVar = vals.reduce(function (a, b) { return a + (b - mean) * (b - mean); }, 0);
+      if (!totalVar) return;
+      var bestScore = -1, bestThresh = thresh;
+      for (var i = 1; i < vals.length - 1; i++) {
+        if (vals[i] === vals[i - 1]) continue;
+        var t = (vals[i - 1] + vals[i]) * 0.5;
+        var lo = vals.slice(0, i), hi = vals.slice(i);
+        var mLo = lo.reduce(function (a, b) { return a + b; }, 0) / lo.length;
+        var mHi = hi.reduce(function (a, b) { return a + b; }, 0) / hi.length;
+        var between = lo.length * (mLo - mean) * (mLo - mean) +
+                      hi.length * (mHi - mean) * (mHi - mean);
+        var rowCounts = {};
+        rowsOf.forEach(function (p) {
+          var rc = rowCounts[p.r] || (rowCounts[p.r] = [0, 0]);
+          rc[p.v >= t ? 1 : 0]++;
+        });
+        var maj = 0;
+        Object.keys(rowCounts).forEach(function (r2) {
+          maj += Math.max(rowCounts[r2][0], rowCounts[r2][1]);
+        });
+        var score = between / totalVar + 0.55 * (maj / rowsOf.length);
+        if (score > bestScore) { bestScore = score; bestThresh = t; }
+      }
+      thresh = bestThresh;
+    })();
     // Clamp threshold to sensible bounds so extreme glare doesn't invert everything
-    thresh = Math.max(92, Math.min(188, thresh));
+    thresh = Math.max(92, Math.min(198, thresh));
     for (var j = 0; j < pieces.length; j++) {
       pieces[j].color = pieces[j].brightScore >= thresh ? "w" : "b";
     }

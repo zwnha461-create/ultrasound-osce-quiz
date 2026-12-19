@@ -57,6 +57,9 @@
     torchOn: false,
     liveTimer: null,
     lastScanFen: null,
+    lastScanPos: null,
+    liveScans: 0,
+    liveBest: null,
     stableCount: 0,
     lastAnalyzedKey: null,
     hasPosition: false,
@@ -836,9 +839,35 @@
     state.liveTimer = setTimeout(runLiveTick, 750);
   }
 
+  function posSimilarity(a, b) {
+    if (!a || !b) return 0;
+    var keys = {}, same = 0, total = 0;
+    Object.keys(a).forEach(function (k) { keys[k] = 1; });
+    Object.keys(b).forEach(function (k) { keys[k] = 1; });
+    Object.keys(keys).forEach(function (k) {
+      total++;
+      if (a[k] && b[k] && a[k].type === b[k].type && a[k].color === b[k].color) same++;
+    });
+    return total ? same / total : 0;
+  }
+
+  function freezeLiveFrame() {
+    var cv = captureVideoFrame(1000);
+    if (!cv) return false;
+    stopCamera(true);
+    state.photoQuad = null;
+    state.best = null;
+    showShot(cv);
+    drawArrows();
+    showBadge("ثبّتّ اللقطة ✓ جارٍ تحليلها بعمق…");
+    setStatus("لم تثبت القراءة المباشرة تمامًا، فثبّتّ لقطة وحلّلتها بدل الانتظار.");
+    setTimeout(function () { recognizeCanvas(cv, "اللقطة المثبتة"); }, 60);
+    return true;
+  }
+
   function runLiveTick() {
     if (!state.camStream) return;
-    var cv = captureVideoFrame(560);
+    var cv = captureVideoFrame(720);
     if (!cv) { scheduleLiveTick(); return; }
 
     var img = canvasToImg(cv);
@@ -846,6 +875,7 @@
     if (!res || res.occupied < 2) {
       state.stableCount = 0;
       state.lastScanFen = null;
+      state.lastScanPos = null;
       state.photoQuad = null;
       drawArrows();
       showBadge("أبحث عن الرقعة… وجّه الكاميرا نحو الرقعة");
@@ -853,46 +883,69 @@
       return;
     }
 
-    // Update live perspective quad over the video feed immediately
+    state.liveScans++;
     state.photoOrient = res.orient;
     state.photoQuad = res.quad.map(function (p) { return { x: p.x / cv.width, y: p.y / cv.height }; });
     drawArrows();
 
     var fen = window.ChessVision.posToFen(res.pos, res.turn);
-    if (res.bad || !res.legal) {
-      state.stableCount = 0;
-      showBadge("رصدت الرقعة — ثبّت اليد قليلاً لقراءة أدق…", "warn");
+    if (res.legal && (!state.liveBest || res.quality > state.liveBest.quality)) {
+      state.liveBest = { res: res, fen: fen, quality: res.quality, w: cv.width, h: cv.height };
+    }
+
+    // Stability is approximate: one jittery square must not reset the
+    // whole wait forever (that was the "جارٍ التثبيت" hang).
+    if (posSimilarity(res.pos, state.lastScanPos) >= 0.88) {
+      state.stableCount++;
+    } else {
+      state.stableCount = 1;
+    }
+    state.lastScanPos = res.pos;
+    state.lastScanFen = fen;
+
+    var deadline = state.liveScans >= 9; // ~7 seconds of detected board
+    var ready = res.legal && (state.stableCount >= 2 || deadline);
+    if (!ready && deadline) {
+      if (state.liveBest) {
+        res = state.liveBest.res;
+        fen = state.liveBest.fen;
+        ready = true;
+      } else if (freezeLiveFrame()) {
+        return;
+      }
+    }
+    if (!ready) {
+      showBadge(res.legal ? "تم رصد الرقعة ✓ جارٍ التثبيت اللحظي…" : "رصدت الرقعة — ثبّت اليد قليلاً لقراءة أدق…", res.legal ? "" : "warn");
       scheduleLiveTick();
       return;
     }
 
-    if (fen === state.lastScanFen) {
-      state.stableCount++;
-    } else {
-      state.lastScanFen = fen;
-      state.stableCount = 1;
-      showBadge("تم رصد الرقعة ✓ جارٍ التثبيت اللحظي…");
-    }
-
     var key = fen + "|" + state.elo + "|" + (state.multiPv ? 3 : 1);
-    if (state.stableCount >= 2 && key !== state.lastAnalyzedKey && !state.analyzing) {
-      state.pos = res.pos;
-      state.uncertain = res.uncertain || {};
-      state.orient = res.orient;
-      state.turn = res.turn;
-      state.hasPosition = true;
-      state.best = null;
-      renderBoard();
-      showBadge("ثبت الوضع ✓ جارٍ التحليل اللحظي…");
-      analyzeCurrent({ quick: true }).then(function () {
-        if (state.camStream) {
-          showBadge("التحليل المباشر جاهز — حرّك قطعة أو ثبّت اللقطة");
-        }
-        scheduleLiveTick();
-      });
+    if (key === state.lastAnalyzedKey || state.analyzing) {
+      state.liveScans = 0;
+      scheduleLiveTick();
       return;
     }
-    scheduleLiveTick();
+    state.lastAnalyzedKey = key;
+    state.liveScans = 0;
+    state.pos = res.pos;
+    state.uncertain = res.uncertain || {};
+    state.confMap = res.confMap || {};
+    state.orient = res.orient;
+    state.turn = res.turn;
+    state.hasPosition = true;
+    state.best = null;
+    state.photoOrient = res.orient;
+    state.photoQuad = res.quad.map(function (p) { return { x: p.x / cv.width, y: p.y / cv.height }; });
+    renderBoard();
+    drawArrows();
+    showBadge("ثبت الوضع ✓ جارٍ التحليل اللحظي…");
+    analyzeCurrent({ quick: true }).then(function () {
+      if (state.camStream) {
+        showBadge("التحليل المباشر جاهز — حرّك قطعة أو ثبّت اللقطة");
+      }
+      scheduleLiveTick();
+    });
   }
 
   function startCamera() {
@@ -941,6 +994,10 @@
       $("btnTorch").hidden = !caps.torch;
 
       state.lastScanFen = null;
+      state.lastScanPos = null;
+      state.liveScans = 0;
+      state.liveBest = null;
+      state.lastAnalyzedKey = null;
       state.stableCount = 0;
       showBadge("البث المباشر يعمل — وجّه الكاميرا على الرقعة");
       setStatus("البث المباشر اللحظي مفعّل: سيقرأ الرقعة تلقائيًا عند ثباتها ويرسم الدائرة والسهم فوق الفيديو مباشرة.");

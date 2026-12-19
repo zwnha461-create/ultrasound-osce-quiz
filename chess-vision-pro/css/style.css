@@ -183,8 +183,11 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .stage {
   position: relative;
   flex: 1;
-  width: 100%;
+  /* Keep the photo's real aspect ratio: capping height alone stretched
+     tall phone photos and shrank/distorted the circle+arrow overlay. */
+  width: min(100%, calc(68vh * var(--ar, 1)));
   max-height: 68vh;
+  margin-inline: auto;
   aspect-ratio: var(--ar, 1) / 1;
   background: #0b1009;
   border-radius: var(--radius-lg);

@@ -63,12 +63,12 @@
   });
 
   var SIZE_PRIOR = {
-    p: { h: 0.54, w: 0.48 },
-    n: { h: 0.72, w: 0.62 },
-    b: { h: 0.78, w: 0.58 },
-    r: { h: 0.68, w: 0.62 },
-    q: { h: 0.85, w: 0.72 },
-    k: { h: 0.89, w: 0.70 }
+    p: { h: 0.68, w: 0.55 },
+    n: { h: 0.84, w: 0.66 },
+    b: { h: 0.84, w: 0.60 },
+    r: { h: 0.76, w: 0.62 },
+    q: { h: 0.90, w: 0.78 },
+    k: { h: 0.90, w: 0.72 }
   };
 
   /* ---------------- Basic Image & Color Utilities ---------------- */
@@ -282,12 +282,41 @@
     return boardScoreQuad(img, quadFromBox({ x: x, y: y, w: size, h: size }));
   }
 
+  // Mean colour jump across the 9x9 grid lines. True board borders/grid
+  // lines maximise this; an inset or one-cell-shifted quad (which the
+  // periodic checker colours alone reward) scores much lower.
+  function gridLineScore(img, q) {
+    var H = computeHomography(q), tot = 0, n = 0, off = 0.035 / 8;
+    for (var k = 0; k <= 8; k++) {
+      for (var ti = 0; ti <= 32; ti++) {
+        var t = ti / 32;
+        var a = applyHomography(H, k / 8 - off, t), b = applyHomography(H, k / 8 + off, t);
+        tot += colorDist(pxAt(img, a.x, a.y), pxAt(img, b.x, b.y)); n++;
+        var c = applyHomography(H, t, k / 8 - off), d = applyHomography(H, t, k / 8 + off);
+        tot += colorDist(pxAt(img, c.x, c.y), pxAt(img, d.x, d.y)); n++;
+      }
+    }
+    return n ? tot / n : 0;
+  }
+
+  function quadAlignScore(img, q) {
+    return boardScoreQuad(img, q).score + gridLineScore(img, q) * 0.45;
+  }
+
   function refineQuad(img, q) {
     var b = quadBounds(q);
     var cell = Math.max(b.w, b.h) / 8;
     var origin = cloneQuad(q);
     var best = cloneQuad(q);
-    var bestScore = boardScoreQuad(img, best).score;
+    function penalised(cand) {
+      var disp = 0;
+      for (var i = 0; i < 4; i++) {
+        disp += Math.sqrt(Math.pow(cand[i].x - origin[i].x, 2) + Math.pow(cand[i].y - origin[i].y, 2));
+      }
+      // Regularise against invented shear from glare/UI edges.
+      return quadAlignScore(img, cand) - (disp / 4 / cell) * 22;
+    }
+    var bestScore = penalised(best);
     var fracs = [0.12, 0.06, 0.03, 0.015];
     for (var fi = 0; fi < fracs.length; fi++) {
       var step = cell * fracs[fi];
@@ -303,9 +332,9 @@
             var cand = cloneQuad(best);
             cand[ci].x += dirs[di][0];
             cand[ci].y += dirs[di][1];
-            if (Math.abs(cand[ci].x - origin[ci].x) > cell * 0.85 ||
-                Math.abs(cand[ci].y - origin[ci].y) > cell * 0.85) continue;
-            var sc = boardScoreQuad(img, cand).score;
+            if (Math.abs(cand[ci].x - origin[ci].x) > cell * 0.34 ||
+                Math.abs(cand[ci].y - origin[ci].y) > cell * 0.34) continue;
+            var sc = penalised(cand);
             if (sc > bestScore + 0.01) {
               bestScore = sc;
               best = cand;
@@ -548,6 +577,60 @@
     return out;
   }
 
+  function dilateMask(mask, N, radius) {
+    var out = new Uint8Array(N * N);
+    for (var y = 0; y < N; y++) for (var x = 0; x < N; x++) {
+      if (!mask[y * N + x]) continue;
+      for (var dy = -radius; dy <= radius; dy++) for (var dx = -radius; dx <= radius; dx++) {
+        var xx = x + dx, yy = y + dy;
+        if (xx >= 0 && xx < N && yy >= 0 && yy < N) out[yy * N + xx] = 1;
+      }
+    }
+    return out;
+  }
+
+  function erodeMask(mask, N, radius) {
+    var out = new Uint8Array(N * N);
+    for (var y = 0; y < N; y++) for (var x = 0; x < N; x++) {
+      var ok = 1;
+      for (var dy = -radius; dy <= radius && ok; dy++) for (var dx = -radius; dx <= radius; dx++) {
+        var xx = x + dx, yy = y + dy;
+        if (xx < 0 || xx >= N || yy < 0 || yy >= N || !mask[yy * N + xx]) { ok = 0; break; }
+      }
+      out[y * N + x] = ok;
+    }
+    return out;
+  }
+
+  // Pick the component that looks like a centred piece, not glare/badges at an edge.
+  function bestPieceComponent(mask, N) {
+    var seen = new Uint8Array(N * N), best = null, bestScore = -1;
+    for (var i = 0; i < N * N; i++) {
+      if (!mask[i] || seen[i]) continue;
+      var comp = [], stack = [i]; seen[i] = 1;
+      var sx = 0, sy = 0, minX = N, maxX = -1, minY = N, maxY = -1;
+      while (stack.length) {
+        var cur = stack.pop(); comp.push(cur);
+        var cx = cur % N, cy = (cur / N) | 0;
+        sx += cx; sy += cy;
+        if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+        if (cx + 1 < N && mask[cur + 1] && !seen[cur + 1]) { seen[cur + 1] = 1; stack.push(cur + 1); }
+        if (cx - 1 >= 0 && mask[cur - 1] && !seen[cur - 1]) { seen[cur - 1] = 1; stack.push(cur - 1); }
+        if (cy + 1 < N && mask[cur + N] && !seen[cur + N]) { seen[cur + N] = 1; stack.push(cur + N); }
+        if (cy - 1 >= 0 && mask[cur - N] && !seen[cur - N]) { seen[cur - N] = 1; stack.push(cur - N); }
+      }
+      var mx = sx / comp.length / N, my = sy / comp.length / N;
+      var centrality = 1 - Math.min(1, Math.abs(mx - 0.5) * 1.7 + Math.abs(my - 0.55) * 0.8);
+      var score = comp.length * (0.35 + 0.65 * centrality);
+      if (maxX - minX < N * 0.14 || maxY - minY < N * 0.24) score *= 0.25;
+      if (score > bestScore) { bestScore = score; best = comp; }
+    }
+    var out = new Uint8Array(N * N);
+    if (best) for (var j = 0; j < best.length; j++) out[best[j]] = 1;
+    return out;
+  }
+
   /* ---------------- Cell Segmentation & Classification ---------------- */
   function classifyCell(sample, refColors) {
     // 8 border samples around the perimeter for illumination-resilient local bg
@@ -561,17 +644,31 @@
       for (var bj = 0; bj < borderPts.length; bj++) s += colorDist(borderPts[bi], borderPts[bj]);
       if (s < bestS) { bestS = s; bg = borderPts[bi]; }
     }
+    // A dark UI badge covering a corner can win the medoid vote and become
+    // the "background", destroying that cell. The real background is one of
+    // the two board colours, so prefer a border sample close to either.
+    if (refColors) {
+      var refBg = null, refDist = 1e18;
+      for (var ri2 = 0; ri2 < borderPts.length; ri2++) {
+        var rd = Math.min(colorDist(borderPts[ri2], refColors[0]), colorDist(borderPts[ri2], refColors[1]));
+        if (rd < refDist) { refDist = rd; refBg = borderPts[ri2]; }
+      }
+      var medoidDist = Math.min(colorDist(bg, refColors[0]), colorDist(bg, refColors[1]));
+      if (refBg && refDist < 48 && medoidDist > 55) bg = refBg;
+    }
     var bgLum = luma(bg);
     var highlighted = refColors &&
       Math.min(colorDist(bg, refColors[0]), colorDist(bg, refColors[1])) > 30;
 
     var N = 40;
     var mask = new Uint8Array(N * N);
+    var darkMask = new Uint8Array(N * N);
+    var brightMask = new Uint8Array(N * N);
     var lums = new Float32Array(N * N);
     for (var gy = 0; gy < N; gy++) {
-      var fy = 0.02 + 0.96 * gy / (N - 1);
+      var fy = 0.03 + 0.94 * gy / (N - 1);
       for (var gx = 0; gx < N; gx++) {
-        var fx = 0.05 + 0.90 * gx / (N - 1);
+        var fx = 0.07 + 0.86 * gx / (N - 1);
         var p = sample(fx, fy);
         var lm = luma(p);
         lums[gy * N + gx] = lm;
@@ -584,17 +681,32 @@
           isPiece = (dLocal > 26 && dRef > 26) || dLocal > 44;
         }
         if (isPiece) mask[gy * N + gx] = 1;
+        if (lm < 122 && dLocal > 22) darkMask[gy * N + gx] = 1;
+        if (lm > 166 && dLocal > 20) brightMask[gy * N + gx] = 1;
       }
     }
 
-    mask = largestComponent(mask, N);
+    // Ignore the outermost rim: coordinates, neighbouring pieces and glare live there.
+    for (var by = 0; by < N; by++) for (var bx = 0; bx < N; bx++) {
+      if (bx < 2 || bx >= N - 2 || by < 1) {
+        mask[by * N + bx] = 0; darkMask[by * N + bx] = 0; brightMask[by * N + bx] = 0;
+      }
+    }
+    // White pieces on light squares are mostly a dark outline around a
+    // near-background interior. Closing (dilate -> fill -> erode) turns that
+    // outline into the solid silhouette the templates expect; without it
+    // every white pawn looked like a narrow bishop.
+    mask = dilateMask(mask, N, 1);
+    mask = bestPieceComponent(mask, N);
     var count = 0;
     for (var mi = 0; mi < N * N; mi++) if (mask[mi]) count++;
     if (count / (N * N) < 0.032 || count / (N * N) > 0.84) return null;
 
     var filledMask = fillHoles(mask, N), filledCount = 0;
     for (var fi = 0; fi < N * N; fi++) if (filledMask[fi]) filledCount++;
-    if (filledCount <= count * 2.6) mask = filledMask;
+    if (filledCount <= count * 3.2) mask = filledMask;
+    mask = erodeMask(mask, N, 1);
+    mask = bestPieceComponent(mask, N);
 
     var minX = N, maxX = -1, minY = N, maxY = -1;
     var interiorLums = [];
@@ -621,8 +733,8 @@
     if (maxX - minX + 1 > N * 0.94 && maxY - minY + 1 > N * 0.94 &&
         filled / ((maxX - minX + 1) * (maxY - minY + 1)) < 0.40) return null;
 
-    var wFrac = (maxX - minX + 1) / N * 0.90;
-    var hFrac = (maxY - minY + 1) / N * 0.96;
+    var wFrac = (maxX - minX + 1) / N * 0.86;
+    var hFrac = (maxY - minY + 1) / N * 0.94;
     if (hFrac < 0.28 || wFrac < 0.19) return null;
 
     // Bright-core metric: 75th percentile of interior luminance (robust to dark outlines & glare)
@@ -706,44 +818,59 @@
       var iou = 0;
       var tList = TEMPLATE_ROWS[type];
       for (var ti = 0; ti < tList.length; ti++) {
-        var rows = tList[ti], inter = 0, union = 0;
-        for (var gy2 = 0; gy2 < 20; gy2++) {
-          for (var gx2 = 0; gx2 < 20; gx2++) {
-            var a = grid[gy2][gx2] > 0.3;
-            var b = rows[gy2][gx2] === "#";
-            if (a && b) inter++;
-            if (a || b) union++;
+        var rows = tList[ti];
+        // Tolerate 1-2px board-alignment error: best IoU over +-1 shifts.
+        for (var shy = -1; shy <= 1; shy++) for (var shx = -1; shx <= 1; shx++) {
+          var inter = 0, union = 0;
+          for (var gy2 = 0; gy2 < 20; gy2++) {
+            for (var gx2 = 0; gx2 < 20; gx2++) {
+              var a = grid[gy2][gx2] > 0.3;
+              var ty2 = gy2 + shy, tx2 = gx2 + shx;
+              var b = ty2 >= 0 && ty2 < 20 && tx2 >= 0 && tx2 < 20 && rows[ty2][tx2] === "#";
+              if (a && b) inter++;
+              if (a || b) union++;
+            }
           }
+          var sc = union ? inter / union : 0;
+          if (sc > iou) iou = sc;
         }
-        var sc = union ? inter / union : 0;
-        if (sc > iou) iou = sc;
       }
       var pr = SIZE_PRIOR[type];
       var score = iou - Math.abs(hFrac - pr.h) * 0.25 - Math.abs(wFrac - pr.w) * 0.18;
       if (type === "k") {
-        if (centerTop >= 6 && topSpan < 0.65) score += 0.07;
+        // A king is a narrow cross above a wide crown. Solid-blob templates
+        // otherwise make every knight/bishop/queen look king-like.
+        if (centerTop >= 6 && sideTop <= 5 && topSpan < 0.65) score += 0.08;
+        else score -= 0.13;
+        if (asym > 0.12) score -= 0.08;
         if (topFill > 0.58) score -= 0.08;
       } else if (type === "q") {
-        if (topTrans >= 6) score += 0.06;
-        if (crownFlare > 0.25) score += 0.10;
-        if (hFrac >= 0.74) score += 0.03;
+        if (topTrans >= 6) score += 0.05;
+        if (crownFlare > 0.18) score += 0.09;
+        if (hFrac >= 0.80) score += 0.03;
+        if (asym > 0.16) score -= 0.05;
       } else if (type === "r") {
-        if (topFill > 0.60) score += 0.06;
+        if (topFill > 0.55) score += 0.05;
         if (topSpan < 0.58) score -= 0.06;
         if (crownFlare > 0.32) score -= 0.07;
-        if (hFrac >= 0.78) score -= 0.05;
+        if (hFrac >= 0.84) score -= 0.06;
       } else if (type === "n") {
-        if (asym > 0.14) score += 0.06;
-        else score -= 0.04;
+        if (asym > 0.10) score += 0.11;
+        else score -= 0.03;
       } else if (type === "b") {
-        if (centerTop >= 4 && topSpan >= 0.34 && topSpan < 0.80) score += 0.03;
+        if (centerTop >= 4 && topSpan >= 0.25 && topSpan < 0.80) score += 0.03;
+        if (hFrac >= 0.76) score += 0.04;
+        if (hFrac <= 0.72) score -= 0.11;
         if (topFill > 0.62) score -= 0.06;
       } else if (type === "p") {
-        if (hFrac > 0.78) score -= 0.09;
+        if (hFrac <= 0.73) score += 0.07;
+        if (wFrac <= 0.58) score += 0.03;
+        if (hFrac >= 0.80) score -= 0.11;
       }
       return { type: type, score: score };
     }).sort(function (a, b) { return b.score - a.score; });
 
+    if (scored[0].score < 0.34) return null;
     return {
       type: scored[0].type,
       color: brightScore > 142 ? "w" : "b",
@@ -752,7 +879,11 @@
       margin: scored[0].score - scored[1].score,
       scores: scored,
       hFrac: hFrac,
-      wFrac: wFrac
+      wFrac: wFrac,
+      asym: asym,
+      topSpan: topSpan,
+      centerTop: centerTop,
+      sideTop: sideTop
     };
   }
 
@@ -830,16 +961,61 @@
           k.type = alt.type; k.margin = 0;
         });
       } else if (kings.length === 0) {
+        // Missing king was probably misread as queen/knight. Prefer a tall
+        // queen-like piece near its own back edge over a mid-board knight
+        // whose blob template merely resembles a king.
+        var rowSum = 0, rowN = 0;
+        for (var rr0 = 0; rr0 < 8; rr0++) for (var cc0 = 0; cc0 < 8; cc0++) {
+          var pc0 = grid[rr0][cc0];
+          if (pc0 && pc0.color === color) { rowSum += rr0; rowN++; }
+        }
+        var ownEdge = rowN && rowSum / rowN > 3.5 ? 7 : 0;
         var bestK = null;
         for (var r2 = 0; r2 < 8; r2++) {
           for (var c2 = 0; c2 < 8; c2++) {
             var cr2 = grid[r2][c2];
-            if (!cr2 || cr2.color !== color) continue;
+            if (!cr2 || cr2.color !== color || cr2.hFrac < 0.74) continue;
             var ks = cr2.scores.filter(function (s) { return s.type === "k"; })[0];
-            if (ks && (!bestK || ks.score > bestK.score)) bestK = { res: cr2, score: ks.score };
+            if (!ks) continue;
+            var edgeDist = Math.abs(r2 - ownEdge);
+            var candScore = ks.score + cr2.hFrac * 0.08 - (cr2.asym || 0) * 0.10 +
+              0.18 * (1 - edgeDist / 7) +
+              (cr2.type === "q" ? 0.16 : cr2.type === "n" ? 0.04 : 0) +
+              ((cr2.sideTop || 99) <= 14 ? 0.08 : 0);
+            if (!bestK || candScore > bestK.score) bestK = { res: cr2, score: candScore };
           }
         }
-        if (bestK && bestK.score > 0) { bestK.res.type = "k"; bestK.res.margin = 0; }
+        if (bestK && bestK.score > 0.35) { bestK.res.type = "k"; bestK.res.margin = 0; }
+      }
+
+      // Board-level piece-count assignment: a third bishop/rook/knight or a
+      // second queen is usually a misread pawn/knight. Demote the excess
+      // piece with the smallest score loss to an under-filled type, and
+      // flag it uncertain (promotions remain possible via manual correction).
+      var LIMITS = { q: 1, r: 2, b: 2, n: 2, p: 8 };
+      for (var guard = 0; guard < 10; guard++) {
+        var counts = { q: 0, r: 0, b: 0, n: 0, p: 0, k: 0 };
+        for (var gr = 0; gr < 8; gr++) for (var gc = 0; gc < 8; gc++) {
+          var gp = grid[gr][gc];
+          if (gp && gp.color === color) counts[gp.type]++;
+        }
+        var move = null;
+        for (var mr = 0; mr < 8; mr++) for (var mc = 0; mc < 8; mc++) {
+          var mp = grid[mr][mc];
+          if (!mp || mp.color !== color || !LIMITS[mp.type] || counts[mp.type] <= LIMITS[mp.type]) continue;
+          var curScore = mp.scores.filter(function (x) { return x.type === mp.type; })[0];
+          mp.scores.forEach(function (alt) {
+            if (alt.type === mp.type || alt.type === "k") return;
+            if (counts[alt.type] >= LIMITS[alt.type]) return;
+            if (alt.type === "p" && (mr === 0 || mr === 7)) return;
+            var loss = (curScore ? curScore.score : mp.conf) - alt.score;
+            if (loss > 0.20 || alt.score < 0.52) return;
+            if (!move || loss < move.loss) move = { res: mp, type: alt.type, loss: loss };
+          });
+        }
+        if (!move) break;
+        move.res.type = move.type;
+        move.res.margin = 0;
       }
 
       // No pawns on top/bottom ranks (r===0 or r===7)
@@ -1011,7 +1187,7 @@
   function bestOfQuad(img, quad, ChessCtor) {
     var plain = evalQuad(img, quad, ChessCtor);
     var refined = evalQuad(img, refineQuadFull(img, quad), ChessCtor);
-    return refined.quality > plain.quality ? refined : plain;
+    return refined.quality > plain.quality + 0.8 ? refined : plain;
   }
 
   function recognizeImage(img, fallbackBox, ChessCtor) {
@@ -1070,8 +1246,7 @@
     ChessCtor = ChessCtor || (typeof root.Chess !== "undefined" ? root.Chess : null);
     var box = detectBoard(img);
     if (!box) return null;
-    var quad = refineQuadFull(img, quadFromBox(box));
-    var ev = evalQuad(img, quad, ChessCtor);
+    var ev = bestOfQuad(img, quadFromBox(box), ChessCtor);
     ev.box = quadBounds(ev.quad);
     return ev;
   }
@@ -1083,6 +1258,9 @@
     quadPoint: quadPoint,
     quadBounds: quadBounds,
     detectBoard: detectBoard,
+    boardScoreQuad: boardScoreQuad,
+    gridLineScore: gridLineScore,
+    refineQuadFull: refineQuadFull,
     classifyGrid: classifyGrid,
     gridToPos: gridToPos,
     posToFen: posToFen,

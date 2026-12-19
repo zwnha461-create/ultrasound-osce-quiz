@@ -1,4 +1,4 @@
-const CACHE_NAME = "chesspulse-v2-0";
+const CACHE_NAME = "chesspulse-v2-3";
 const CORE_ASSETS = [
   "./",
   "./index.html",

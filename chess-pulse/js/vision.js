@@ -453,6 +453,37 @@
     return picked;
   }
 
+  function snapQuadToGrid(img, q) {
+    var b = quadBounds(q);
+    var W = img.width, H = img.height;
+    var cellX = b.w / 8, cellY = b.h / 8;
+    var best = cloneQuad(q);
+    var bestSc = quadAlignScore(img, best, true);
+    var steps = [Math.max(1, cellX * 0.045), Math.max(1, cellX * 0.02), 1];
+    for (var si = 0; si < steps.length; si++) {
+      var st = steps[si];
+      // Shift entire quad (x, y) and adjust width/height slightly at full resolution
+      var deltas = [
+        [st, 0, st, 0], [-st, 0, -st, 0], [0, st, 0, st], [0, -st, 0, -st],
+        [st, 0, 0, 0], [-st, 0, 0, 0], [0, 0, st, 0], [0, 0, -st, 0],
+        [0, st, 0, 0], [0, -st, 0, 0], [0, 0, 0, st], [0, 0, 0, -st]
+      ];
+      for (var di = 0; di < deltas.length; di++) {
+        var dl = deltas[di];
+        var cand = [
+          { x: best[0].x + dl[0], y: best[0].y + dl[1] },
+          { x: best[1].x + dl[2], y: best[1].y + dl[1] },
+          { x: best[2].x + dl[2], y: best[2].y + dl[3] },
+          { x: best[3].x + dl[0], y: best[3].y + dl[3] }
+        ];
+        if (!isValidQuad(cand, W, H)) continue;
+        var sc = quadAlignScore(img, cand, true);
+        if (sc > bestSc + 0.05) { bestSc = sc; best = cand; }
+      }
+    }
+    return clampQuad(best, W, H);
+  }
+
   function detectBoard(fullImg, fast) {
     var ds = downscaleImg(fullImg, fast ? 300 : 420), img = ds.img;
     var W = img.width, H = img.height, minDim = Math.min(W, H), d = img.data;
@@ -539,6 +570,7 @@
       fullImg.width, fullImg.height
     );
     if (!isValidQuad(scaledQuad, fullImg.width, fullImg.height)) return null;
+    scaledQuad = snapQuadToGrid(fullImg, scaledQuad);
     var fb = quadBounds(scaledQuad);
     return { x: fb.x, y: fb.y, w: fb.w, h: fb.h, quad: scaledQuad, found: true };
   }
@@ -956,8 +988,11 @@
           if (sc > iou) iou = sc;
         }
       }
+      // Use aspect ratio (w/h) instead of absolute hFrac so smaller fonts/zoomed boards aren't biased toward pawns!
       var pr = SIZE_PRIOR[type];
-      var score = iou - Math.abs(hFrac - pr.h) * 0.25 - Math.abs(wFrac - pr.w) * 0.18;
+      var aspect = wFrac / Math.max(0.1, hFrac);
+      var prAspect = pr.w / pr.h;
+      var score = iou - Math.abs(aspect - prAspect) * 0.14;
       if (type === "k") {
         if (centerTop >= 6 && sideTop <= 5 && topSpan < 0.65) score += 0.08;
         else score -= 0.13;
@@ -966,35 +1001,29 @@
         if (prof[0] <= 0.30 && prof[1] <= 0.35 && prof[3] <= 0.50 && Math.max(prof[5], prof[6]) >= 0.80) score += 0.17;
         if (prof[0] >= 0.45) score -= 0.10;
       } else if (type === "q") {
-        if (topTrans >= 6) score += 0.05;
+        if (topTrans >= 6) score += 0.06;
         if (crownFlare > 0.18) score += 0.09;
-        if (hFrac >= 0.80) score += 0.03;
         if (asym > 0.14) score -= 0.14;
-        if (prof[0] >= 0.32 && prof[0] <= 0.58 && prof[4] >= 0.92) score += 0.15;
+        if (prof[0] >= 0.32 && prof[0] <= 0.58 && prof[4] >= 0.90) score += 0.15;
         if (prof[0] <= 0.20) score -= 0.08;
       } else if (type === "r") {
         if (topFill > 0.55) score += 0.05;
         if (topSpan < 0.58) score -= 0.06;
         if (crownFlare > 0.32) score -= 0.07;
         if (asym > 0.14) score -= 0.14;
-        if (hFrac >= 0.84) score -= 0.06;
       } else if (type === "n") {
-        if (asym > 0.10) score += 0.11;
+        if (asym > 0.10) score += 0.12;
         else score -= 0.03;
         if (prof[0] <= 0.22 && prof[4] >= 0.58) score += 0.09;
         if (prof[0] >= 0.45) score -= 0.13;
       } else if (type === "b") {
-        if (centerTop >= 4 && topSpan >= 0.25 && topSpan < 0.80) score += 0.03;
-        if (hFrac >= 0.76) score += 0.04;
-        if (hFrac <= 0.72) score -= 0.11;
+        if (centerTop >= 4 && topSpan >= 0.22 && topSpan < 0.78) score += 0.05;
         if (topFill > 0.62) score -= 0.06;
         if (asym > 0.14) score -= 0.12;
-        if (prof[0] <= 0.30 && prof[4] <= 0.48 && prof[6] >= 0.58) score += 0.14;
+        if (prof[0] <= 0.30 && prof[4] <= 0.50 && prof[6] >= 0.56) score += 0.14;
       } else if (type === "p") {
-        if (hFrac <= 0.73) score += 0.07;
-        if (wFrac <= 0.58) score += 0.03;
-        if (hFrac >= 0.80) score -= 0.11;
         if (asym > 0.16) score -= 0.10;
+        if (topTrans >= 6) score -= 0.06;
       }
       return { type: type, score: score };
     }).sort(function (a, b) { return b.score - a.score; });
@@ -1085,7 +1114,7 @@
     var meanRow = cells.reduce(function (a, it) { return a + it.r; }, 0) / cells.length;
     var homeRow = meanRow > 3.5 ? 7 : 0;
     function emptyScore(cell) {
-      var s = 0.46;
+      var s = 0.36;
       if (cell.wFrac < 0.30 || cell.asym > 0.45) s += 0.12;
       if (cell.conf > 0.72 && cell.wFrac > 0.40) s -= 0.10;
       return s;
@@ -1175,6 +1204,33 @@
       }
     }
     clusterPieceColors(grid);
+    // Board-relative height prior: only distinguishes tall (K/Q/B/N) vs short (P)
+    // when this board actually exhibits height differences across pieces.
+    (function () {
+      var hs = [];
+      for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
+        if (grid[r][c]) hs.push(grid[r][c].hFrac);
+      }
+      if (hs.length < 4) return;
+      hs.sort(function (a, b) { return a - b; });
+      var loH = hs[Math.floor(hs.length * 0.15)];
+      var hiH = hs[Math.floor(hs.length * 0.90)];
+      if (hiH - loH < 0.07) return;
+      for (var r2 = 0; r2 < 8; r2++) for (var c2 = 0; c2 < 8; c2++) {
+        var cell = grid[r2][c2];
+        if (!cell || !cell.scores) continue;
+        var rel = (cell.hFrac - loH) / (hiH - loH); // 0 = shortest (pawn), 1 = tallest (K/Q)
+        cell.scores.forEach(function (sc) {
+          if (sc.type === "p") sc.score += rel < 0.35 ? 0.06 : rel > 0.70 ? -0.09 : 0;
+          else if (sc.type === "k" || sc.type === "q") sc.score += rel > 0.65 ? 0.05 : rel < 0.25 ? -0.06 : 0;
+          else if (sc.type === "b" || sc.type === "n") sc.score += rel > 0.50 ? 0.03 : 0;
+        });
+        cell.scores.sort(function (a, b) { return b.score - a.score; });
+        cell.type = cell.scores[0].type;
+        cell.conf = cell.scores[0].score;
+        cell.margin = cell.scores[0].score - cell.scores[1].score;
+      }
+    })();
     if (!opts.raw) {
       assignTypes(grid, "w");
       assignTypes(grid, "b");
@@ -1305,13 +1361,18 @@
     q += orientationScore(cg.grid, orient, ChessCtor) * 0.2;
     q += Math.min(boardScoreQuad(img, quad, true).score, 120) * 0.02;
 
-    var uncertain = {}, confMap = {};
+    var uncertain = {}, confMap = {}, confSum = 0, confN = 0, uncCount = 0;
     Object.keys(pos).forEach(function (sq) {
       confMap[sq] = pos[sq].confPct;
-      if (pos[sq].margin < 0.055) uncertain[sq] = true;
+      confSum += pos[sq].confPct;
+      confN++;
+      if (pos[sq].margin < 0.055) { uncertain[sq] = true; uncCount++; }
       delete pos[sq].margin;
       delete pos[sq].confPct;
     });
+    var avgCellConf = confN ? confSum / confN : 0;
+    var confidencePct = Math.round(avgCellConf - uncCount * 3.5 - (legal ? 0 : 30));
+    confidencePct = Math.max(10, Math.min(99, confidencePct));
     return {
       quad: quad,
       grid: cg.grid,
@@ -1321,6 +1382,8 @@
       pos: pos,
       uncertain: uncertain,
       confMap: confMap,
+      confidencePct: confidencePct,
+      uncCount: uncCount,
       quality: q,
       legal: legal,
       bad: cg.occupied > 34 || cg.occupied < 2 || !legal
@@ -1395,21 +1458,13 @@
   function candidateQuads(img, baseQuad) {
     var bb = quadBounds(baseQuad);
     var cell = Math.max(bb.w, bb.h) / 8;
-    var cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
-    var quads = [baseQuad, refineQuadFull(img, baseQuad, false)];
-    var shifts = [[0.03, 0], [-0.03, 0], [0, 0.03], [0, -0.03],
-                  [0.02, 0.02], [-0.02, -0.02]];
+    var quads = [baseQuad];
+    var shifts = [[0.012, 0], [-0.012, 0], [0, 0.012], [0, -0.012]];
     shifts.forEach(function (sh) {
       var q2 = clampQuad(baseQuad.map(function (p) {
         return { x: p.x + sh[0] * cell, y: p.y + sh[1] * cell };
       }), img.width, img.height);
       if (isValidQuad(q2, img.width, img.height)) quads.push(q2);
-    });
-    [0.99, 1.01].forEach(function (s) {
-      var q3 = clampQuad(baseQuad.map(function (p) {
-        return { x: cx + (p.x - cx) * s, y: cy + (p.y - cy) * s };
-      }), img.width, img.height);
-      if (isValidQuad(q3, img.width, img.height)) quads.push(q3);
     });
     return quads;
   }

@@ -43,8 +43,11 @@
     elo: 2600,
     multiPv: false,
     soundOn: false,
+    cloudEval: true,
     lines: [],
     activeLineIdx: 0,
+    boardMode: "play",  // "play" (legal tap-to-move) | "edit" (fix camera pieces)
+    legalTargets: {},
     tool: null,
     selected: null,
     uncertain: {},
@@ -436,6 +439,15 @@
     }
   }
 
+  function updateConfidencePill(pct) {
+    var pill = $("confPill");
+    if (!pill) return;
+    if (pct == null) { pill.hidden = true; return; }
+    pill.textContent = "دقة " + pct + "%";
+    pill.className = "conf-pill " + (pct >= 82 ? "high" : pct >= 65 ? "mid" : "low");
+    pill.hidden = false;
+  }
+
   function showQuickSwap(sq) {
     var box = $("quickSwap");
     if (!sq) { box.hidden = true; return; }
@@ -489,6 +501,7 @@
         btn.dataset.sq = sq;
         btn.setAttribute("aria-label", sq);
         if (state.selected === sq) btn.classList.add("sel");
+        if (state.boardMode === "play" && state.legalTargets[sq]) btn.classList.add("legal-dst");
         var pc = state.pos[sq];
         if (pc) {
           var s = document.createElement("span");
@@ -521,8 +534,58 @@
     drawArrows();
   }
 
+  function computeLegalTargets(sq) {
+    var map = {};
+    if (!sq) return map;
+    try {
+      var c = new Chess(buildFen());
+      var moves = c.moves({ square: sq, verbose: true });
+      moves.forEach(function (m) { map[m.to] = true; });
+    } catch (e) {}
+    return map;
+  }
+
   function onSquareTap(e) {
     var sq = e.currentTarget.dataset.sq;
+
+    // PLAY MODE: fast, 100%-legal tap-to-move for Bullet/Blitz/Puzzles
+    if (state.boardMode === "play") {
+      if (state.selected && state.legalTargets[sq]) {
+        var fenBefore = buildFen();
+        try {
+          var c = new Chess(fenBefore);
+          var mv = c.move({ from: state.selected, to: sq, promotion: "q" });
+          if (mv) {
+            state.undoStack.push(fenBefore);
+            parseFen(c.fen());
+            state.selected = null;
+            state.legalTargets = {};
+            state.best = null;
+            hideResult();
+            renderBoard();
+            if (c.game_over()) {
+              showBadge(c.in_checkmate() ? "كش مات! ♚" : "تعادل");
+              setStatus(c.in_checkmate() ? "انتهت اللعبة بكش مات ♚" : "انتهت اللعبة بالتعادل.");
+              return;
+            }
+            analyzeCurrent();
+            return;
+          }
+        } catch (err) {}
+      }
+      var pc = state.pos[sq];
+      if (pc && pc.color === state.turn && state.selected !== sq) {
+        state.selected = sq;
+        state.legalTargets = computeLegalTargets(sq);
+      } else {
+        state.selected = null;
+        state.legalTargets = {};
+      }
+      renderBoard();
+      return;
+    }
+
+    // EDIT MODE: fix misread pieces with 1 tap
     if (state.tool === "erase") {
       delete state.pos[sq];
       delete state.uncertain[sq];
@@ -686,7 +749,7 @@
     var seq = ++state.seq;
     var tStart = Date.now();
     var turnAr = state.turn === "w" ? "الأبيض" : "الأسود";
-    showBadge("⚡ تحليل " + turnAr + " (" + modeCfg.label + ")…");
+    showBadge(opts.verify ? "🔍 إعادة حساب عميقة للتأكد…" : ("⚡ تحليل " + turnAr + " (" + modeCfg.label + ")…"));
 
     var lastShown = "";
     var watchdogMs = Math.max(4500, modeCfg.movetime * 4);
@@ -699,9 +762,10 @@
     }, watchdogMs);
 
     return window.ChessEngine.analyze(fen, {
-      elo: state.elo,
+      elo: opts.verify ? Math.max(state.elo, 3000) : state.elo,
       mode: modeId,
-      multiPv: state.multiPv ? 3 : 1
+      multiPv: state.multiPv ? 3 : 1,
+      cloudEval: state.cloudEval
     }, function (topInfo, allLines) {
       if (seq !== state.seq) return;
       if (topInfo && topInfo.pv && topInfo.pv[0]) {
@@ -728,7 +792,24 @@
       state.analyzing = false;
       if (!res || res.superseded || !res.bestmove || res.bestmove === "(none)") return null;
       var info = res.info || { depth: 0, cp: null, mate: null, pv: [res.bestmove] };
-      finishWithMove(fen, res.bestmove, info, res.lines, res.elapsedMs || (Date.now() - tStart));
+      var srcNote = res.source === "cloud" ? "☁️ سحابي (عمق " + (info.depth || 40) + "): " : "";
+      if (opts.verify) {
+        if (opts.prevUci && res.bestmove === opts.prevUci) {
+          srcNote = "✅ مؤكدة (أفضل نقلة • عمق " + (info.depth || "—") + "): " + srcNote;
+        } else if (opts.prevUci && res.bestmove !== opts.prevUci) {
+          srcNote = "⚡ وُجدت نقلة أقوى (عمق " + (info.depth || "—") + "): " + srcNote;
+        } else {
+          srcNote = "✅ تحقق عميق: " + srcNote;
+        }
+      }
+      var dDone = finishWithMove(fen, res.bestmove, info, res.lines, res.elapsedMs || (Date.now() - tStart), srcNote);
+      if (opts.verify && dDone) {
+        if (opts.prevUci && res.bestmove === opts.prevUci) {
+          showBadge("✅ مؤكدة: " + dDone.san + " (عمق " + (info.depth || "—") + ")");
+        } else if (opts.prevUci && res.bestmove !== opts.prevUci) {
+          showBadge("⚡ نقلة أقوى: " + dDone.san + " (عمق " + (info.depth || "—") + ")");
+        }
+      }
       return res;
     }).catch(function () {
       clearTimeout(watchdog);
@@ -742,6 +823,26 @@
       showBadge("تعذّر التحليل — أعد المحاولة", "err");
       setStatus("تعذّر تشغيل المحرك. اضغط «حلّل الآن» أو حدّث الصفحة.", "err");
       return null;
+    });
+  }
+
+  function recalculateDeep() {
+    var btn = $("btnRecalc");
+    var fen = buildFen();
+    var prevUci = (state.best && state.best.fen === fen) ? state.best.uci : null;
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("verifying");
+      btn.textContent = "⏳ جارٍ التحقق…";
+    }
+    setStatus("جارٍ إعادة الحساب بأقصى عمق (3000 Elo + عميق) للتأكد من أفضل نقلة…");
+    return analyzeCurrent({ mode: "deep", verify: true, prevUci: prevUci }).then(function (res) {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove("verifying");
+        btn.textContent = "🔄 إعادة الحساب";
+      }
+      return res;
     });
   }
 
@@ -818,6 +919,7 @@
     state.photoOrient = res.orient;
     state.photoQuad = res.quad.map(function (p) { return { x: p.x / imgW, y: p.y / imgH }; });
     renderBoard();
+    updateConfidencePill(res.confidencePct);
 
     var unc = Object.keys(state.uncertain).length;
     var err = fenErrorAr(buildFen());
@@ -829,7 +931,7 @@
     if (err) {
       showBadge("قرأت الرقعة لكن الوضع غير قانوني — صحّح القطع تحت", "warn");
       setStatus(sourceLabel + ": تم رصد " + res.occupied + " قطعة، لكن " + err, "warn");
-      $("fixBox").open = true;
+      if (window._setBoardMode) window._setBoardMode("edit");
       return false;
     }
     var msg = sourceLabel + ": رُصدت " + res.occupied + " قطعة (" +
@@ -1035,6 +1137,15 @@
       }
     } catch (e) { consensusLegal = false; }
 
+    updateConfidencePill(res.confidencePct);
+    if (res.confidencePct != null && res.confidencePct < 55 && !res.snappedMove) {
+      state.best = null;
+      hideHud();
+      drawArrows();
+      showBadge("⚠️ قراءة ضعيفة (" + res.confidencePct + "%) — ثبّت الكاميرا أو حسّن الإضاءة", "warn");
+      scheduleLiveTick();
+      return;
+    }
     if (!consensusLegal || !vote.ready) {
       showBadge(
         consensusLegal ? ("تثبيت سريع… " + Math.round(vote.support * 100) + "٪") : "جارٍ توضيح القطع…",
@@ -1272,10 +1383,44 @@
   /* ---------------- Event Wiring ---------------- */
   function wireEvents() {
     $("btnTheme").addEventListener("click", toggleTheme);
+    $("btnCloud").addEventListener("click", function () {
+      state.cloudEval = !state.cloudEval;
+      $("btnCloud").classList.toggle("on", state.cloudEval);
+      setStatus(state.cloudEval
+        ? "تم تفعيل التحليل السحابي السريع (Lichess Cloud عمق 40+ مع Stockfish المحلي)."
+        : "تم إيقاف السحابة — التحليل الآن محلي 100% عبر Stockfish على جهازك.");
+    });
     $("btnSound").addEventListener("click", function () {
       state.soundOn = !state.soundOn;
       $("btnSound").textContent = state.soundOn ? "🔔" : "🔕";
+      $("btnSound").classList.toggle("on", state.soundOn);
       if (state.soundOn) playPing(false);
+    });
+
+    // Desktop keyboard shortcuts for ultra-fast Blitz & Puzzles
+    window.addEventListener("keydown", function (e) {
+      var tag = e.target && e.target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || e.ctrlKey || e.metaKey || e.altKey) return;
+      var k = e.key.toLowerCase();
+      if (k === " " && state.best && !state.analyzing) {
+        e.preventDefault();
+        applyBestAndReply();
+      } else if (k === "f") {
+        $("btnFlipBoard").click();
+      } else if (k === "t") {
+        $("btnFlipTurn").click();
+      } else if (k === "r") {
+        recalculateDeep();
+      } else if (k === "z") {
+        $("btnUndo").click();
+      } else if (k === "l" && state.camStream) {
+        toggleLockQuad();
+      } else if (k === "1" || k === "2" || k === "3" || k === "4") {
+        var modes = ["bullet", "blitz", "puzzle", "deep"];
+        state.speedMode = modes[parseInt(k, 10) - 1];
+        syncSpeedUI();
+        if (state.hasPosition && !fenErrorAr(buildFen())) analyzeCurrent();
+      }
     });
 
     // Speed mode pills
@@ -1399,6 +1544,7 @@
 
     // Result actions
     $("btnApply").addEventListener("click", applyBestAndReply);
+    $("btnRecalc").addEventListener("click", recalculateDeep);
     $("btnUndo").addEventListener("click", function () {
       var fen = state.undoStack.pop();
       if (!fen) { setStatus("لا توجد نقلة سابقة للتراجع عنها."); return; }
@@ -1414,6 +1560,68 @@
       hideResult();
       renderBoard();
       analyzeCurrent();
+    });
+
+    // Board Play vs Edit mode toggle
+    function setBoardMode(m) {
+      state.boardMode = m === "edit" ? "edit" : "play";
+      state.selected = null;
+      state.legalTargets = {};
+      showQuickSwap(null);
+      document.querySelectorAll("#boardModeGroup .seg-btn").forEach(function (b) {
+        b.classList.toggle("active", b.dataset.bmode === state.boardMode);
+      });
+      $("palette").hidden = state.boardMode !== "edit";
+      $("boardHint").textContent = state.boardMode === "play"
+        ? "وضع اللعب السريع: حرّك القطع بنقرتين لتحليل فوري بدقة 100%، أو بدّل إلى «تصحيح» لتعديل أي قطعة قرأتها الكاميرا."
+        : "وضع التصحيح: اضغط أي مربع (خاصةً المعلّم بنقطة ذهبية) لتبديل قطعته وإعادة التحليل فورًا.";
+      renderBoard();
+    }
+    window._setBoardMode = setBoardMode;
+    document.querySelectorAll("#boardModeGroup .seg-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () { setBoardMode(btn.dataset.bmode); });
+    });
+
+    $("btnPasteFen").addEventListener("click", function () {
+      var applyFenOrPgn = function (txt) {
+        if (!txt) return;
+        txt = txt.trim();
+        var loaded = false, label = "FEN";
+        if (parseFen(txt)) {
+          loaded = true;
+        } else if (typeof Chess !== "undefined") {
+          try {
+            var cg = new Chess();
+            if (cg.load_pgn(txt, { sloppy: true }) || cg.load_pgn(txt.replace(/\]\r?\n(?!\[|\r?\n)/g, "]\n\n"), { sloppy: true })) {
+              parseFen(cg.fen());
+              loaded = true;
+              label = "PGN";
+            }
+          } catch (e) {}
+        }
+        if (loaded) {
+          stopLive(true);
+          state.photoQuad = null;
+          state.best = null;
+          updateConfidencePill(null);
+          hideResult();
+          renderBoard();
+          setStatus("تم استيراد الموقف (" + label + ") بدقة 100% — جارٍ التحليل…");
+          analyzeCurrent();
+        } else {
+          setStatus("الصيغة غير صحيحة — الصق رمز FEN أو مباراة PGN من Chess.com أو Lichess.", "warn");
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        navigator.clipboard.readText().then(function (t) {
+          if (t && (t.indexOf("/") > 0 || /\d+\./.test(t))) applyFenOrPgn(t);
+          else applyFenOrPgn(window.prompt("الصق رمز FEN أو مباراة PGN:"));
+        }).catch(function () {
+          applyFenOrPgn(window.prompt("الصق رمز FEN أو مباراة PGN:"));
+        });
+      } else {
+        applyFenOrPgn(window.prompt("الصق رمز FEN أو مباراة PGN:"));
+      }
     });
 
     // Correction panel buttons
@@ -1471,9 +1679,23 @@
   }
 
   function registerSW() {
-    if ("serviceWorker" in navigator && window.location.protocol.indexOf("http") === 0) {
-      navigator.serviceWorker.register("./sw.js").catch(function () {});
-    }
+    if (!("serviceWorker" in navigator) || window.location.protocol.indexOf("http") !== 0) return;
+    navigator.serviceWorker.register("./sw.js").then(function (reg) {
+      function showUpdate() {
+        var b = $("updateBanner");
+        if (!b) return;
+        b.hidden = false;
+        b.onclick = function () { window.location.reload(); };
+      }
+      if (reg.waiting && navigator.serviceWorker.controller) showUpdate();
+      reg.addEventListener("updatefound", function () {
+        var nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener("statechange", function () {
+          if (nw.state === "installed" && navigator.serviceWorker.controller) showUpdate();
+        });
+      });
+    }).catch(function () {});
   }
 
   /* ---------------- Init ---------------- */

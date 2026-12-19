@@ -665,7 +665,21 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 
 .result-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+.btn.verify-btn {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--accent-strong);
+  background: rgba(56, 189, 248, 0.10);
+}
+.btn.verify-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: var(--accent);
+}
+.btn.verify-btn.verifying {
+  opacity: 0.78;
+  cursor: wait;
 }
 
 /* ---------------- Status Banner ---------------- */
@@ -899,4 +913,81 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .btn-hero { grid-column: span 2; }
   .hud-san { font-size: 17px; }
   .move-san { font-size: 22px; padding: 5px 11px; }
+}
+
+.board-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.board-head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 800;
+}
+.segmented.mini {
+  flex: 0 0 auto;
+  grid-template-columns: repeat(2, auto);
+  padding: 3px;
+}
+.segmented.mini .seg-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.sq.legal-dst::after {
+  content: "";
+  position: absolute;
+  width: 28%;
+  height: 28%;
+  border-radius: 50%;
+  background: rgba(6, 182, 212, 0.72);
+  box-shadow: 0 0 0 2px rgba(7, 11, 18, 0.45);
+  pointer-events: none;
+}
+
+/* ---------------- v2.2 Additions: Update Banner, Cloud Toggle, Confidence Pill ---------------- */
+.update-banner {
+  width: 100%;
+  border: 1.5px solid var(--accent);
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.2), rgba(37, 99, 235, 0.22));
+  color: var(--ink);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+  box-shadow: var(--shadow-sm);
+}
+.icon-btn.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.conf-pill {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  direction: ltr;
+}
+.conf-pill.high {
+  background: var(--emerald-soft);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--emerald);
+}
+.conf-pill.mid {
+  background: var(--gold-soft);
+  border-color: rgba(251, 191, 36, 0.5);
+  color: var(--gold);
+}
+.conf-pill.low {
+  background: var(--red-soft);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: var(--red);
 }

@@ -14,6 +14,8 @@
 </head>
 <body>
   <main class="app-shell">
+    <!-- Auto-Update Banner (appears automatically on new GitHub Pages deploys) -->
+    <button class="update-banner" id="updateBanner" type="button" hidden>🚀 يتوفر تحديث جديد لـ برق الشطرنج — اضغط للتحديث الفوري</button>
     <!-- Tactical Header -->
     <header class="topbar">
       <div class="brand">
@@ -29,6 +31,7 @@
       </div>
       <div class="topbar-actions">
         <span class="engine-pill" id="enginePill" title="حالة محرك Stockfish">⏳ المحرك</span>
+        <button class="icon-btn on" id="btnCloud" type="button" aria-label="تفعيل أو إيقاف التحليل السحابي السريع" title="التحليل السحابي الفوري (Lichess Cloud عمق 40+)">☁️</button>
         <button class="icon-btn" id="btnSound" type="button" aria-label="تفعيل أو كتم تنبيه النقلة" title="تنبيه صوتي عند ظهور النقلة">🔕</button>
         <button class="icon-btn" id="btnTheme" type="button" aria-label="تبديل الوضع الليلي والنهاري">☀️</button>
       </div>
@@ -147,6 +150,7 @@
 
       <div class="result-actions">
         <button class="btn primary" id="btnApply" type="button" style="flex:2">نفّذ النقلة + رد الخصم</button>
+        <button class="btn verify-btn" id="btnRecalc" type="button" title="إعادة حساب عميقة للتأكد أن هذه هي أفضل نقلة (اختصار R)">🔄 إعادة الحساب</button>
         <button class="btn" id="btnUndo" type="button">تراجع</button>
       </div>
     </section>
@@ -183,12 +187,19 @@
       </div>
     </details>
 
-    <!-- Collapsible Correction Board -->
-    <details class="fix-panel" id="fixBox">
-      <summary>
-        <span>♟️ تصحيح الرقعة يدويًا</span>
-        <span class="unc-pill" id="uncPill" hidden>0 غير مؤكد</span>
-      </summary>
+    <!-- Always-Visible Live Interactive & Verification Board -->
+    <section class="fix-panel" id="fixBox" aria-label="الرقعة الرقمية التفاعلية ومطابقة القراءة">
+      <div class="board-head">
+        <div class="board-head-title">
+          <span>♟️ الرقعة الرقمية الحية</span>
+          <span class="conf-pill" id="confPill" hidden>دقة —</span>
+          <span class="unc-pill" id="uncPill" hidden>0 غير مؤكد</span>
+        </div>
+        <div class="segmented mini" id="boardModeGroup">
+          <button class="seg-btn active" type="button" data-bmode="play">🎮 لعب سريع</button>
+          <button class="seg-btn" type="button" data-bmode="edit">✏️ تصحيح</button>
+        </div>
+      </div>
 
       <div class="board-wrap">
         <div class="board-grid" id="board" role="grid" aria-label="رقعة الشطرنج الرقمية"></div>
@@ -203,8 +214,8 @@
         <div class="palette" id="quickSwapGrid"></div>
       </div>
 
-      <div class="palette" id="palette" aria-label="أدوات تعديل القطع"></div>
-      <p class="note-text">اضغط أي مربع (خاصةً المعلّم بنقطة ذهبية) لتبديل قطعته وإعادة التحليل فورًا.</p>
+      <div class="palette" id="palette" aria-label="أدوات تعديل القطع" hidden></div>
+      <p class="note-text" id="boardHint">وضع اللعب السريع: حرّك القطع بنقرتين لتحليل فوري بدقة 100%، أو بدّل إلى «تصحيح» لتعديل أي قطعة قرأتها الكاميرا.</p>
 
       <div class="row">
         <button class="btn primary" id="btnAnalyze" type="button">حلّل الآن</button>
@@ -212,11 +223,14 @@
         <button class="btn" id="btnFlipBoard" type="button">اقلب الرقعة</button>
       </div>
       <div class="row" style="margin-top:8px">
+        <button class="btn" id="btnPasteFen" type="button">📋 لصق FEN / PGN</button>
         <button class="btn" id="btnCopyFen" type="button">نسخ FEN</button>
         <button class="btn" id="btnStart" type="button">الوضع الابتدائي</button>
-        <button class="btn" id="btnClear" type="button">تفريغ</button>
       </div>
-    </details>
+      <div class="row" style="margin-top:8px;grid-template-columns:1fr">
+        <button class="btn" id="btnClear" type="button">تفريغ الرقعة</button>
+      </div>
+    </section>
 
     <footer class="fair-footer">
       برق الشطرنج (ChessPulse) — مخصّص للتدريب والألغاز وتحليل المواقف السريعة محليًا 100% على جهازك دون رفع أي صورة.

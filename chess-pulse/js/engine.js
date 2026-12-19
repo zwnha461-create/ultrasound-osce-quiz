@@ -20,40 +20,40 @@
     bullet: {
       id: "bullet",
       label: "بوليت ⚡",
-      desc: "استجابة خاطفة (~150ms) لمباريات الدقيقة الواحدة",
-      movetime: 150,
-      depth: 9,
-      liveInterval: 130,
+      desc: "سريع وتكتيكي (~320ms) لمباريات البوليت",
+      movetime: 320,
+      depth: 14,
+      liveInterval: 160,
       voteFrames: 1,
       earlyMateDepth: 4
     },
     blitz: {
       id: "blitz",
       label: "بليتس 🔥",
-      desc: "توازن مثالي بين السرعة والدقة (~380ms)",
-      movetime: 380,
-      depth: 12,
-      liveInterval: 190,
+      desc: "قوة عالية وزمن ممتاز (~700ms)",
+      movetime: 700,
+      depth: 18,
+      liveInterval: 220,
       voteFrames: 2,
       earlyMateDepth: 5
     },
     puzzle: {
       id: "puzzle",
       label: "لغز 🎯",
-      desc: "تكتيك دقيق لحل الألغاز المعقدة (~1.1 ثانية)",
-      movetime: 1100,
-      depth: 16,
-      liveInterval: 300,
+      desc: "عمق تكتيكي لحل الألغاز الصعبة (~1.8 ثانية)",
+      movetime: 1800,
+      depth: 22,
+      liveInterval: 340,
       voteFrames: 2,
       earlyMateDepth: 6
     },
     deep: {
       id: "deep",
       label: "عميق 🧠",
-      desc: "تحليل عميق للمواقف الحاسمة (~2.6 ثانية)",
-      movetime: 2600,
-      depth: 20,
-      liveInterval: 450,
+      desc: "أقصى دقة وعمق للمواقف المعقدة (~3.5 ثانية)",
+      movetime: 3500,
+      depth: 26,
+      liveInterval: 480,
       voteFrames: 2,
       earlyMateDepth: 8
     }
@@ -203,10 +203,9 @@
           engineCaps.limitStrength = true;
         } else if (line.indexOf("option name UCI_Elo") === 0) {
           engineCaps.uciElo = true;
-        } else if (line.indexOf("uciok") === 0) {
-          w.postMessage("setoption name Hash value 32");
+        } else if (line.indexOf("uciok") >= 0) {
           w.postMessage("isready");
-        } else if (line.indexOf("readyok") === 0) {
+        } else if (line.indexOf("readyok") >= 0) {
           clearTimeout(to);
           resolve(w);
         }
@@ -276,14 +275,19 @@
       }
     }
     worker.postMessage("position fen " + job.fen);
-    worker.postMessage("go depth " + job.depth + " movetime " + job.movetime);
+    // At master/3000 strength, use pure movetime so Stockfish searches as deep as the CPU allows
+    if (job.params.elo >= 2800) {
+      worker.postMessage("go movetime " + job.movetime);
+    } else {
+      worker.postMessage("go depth " + job.depth + " movetime " + job.movetime);
+    }
   }
 
   function onEngineLine(e) {
     var line = String(e.data || "");
 
     // Fence completion: Stockfish has fully stopped the previous search
-    if (line.indexOf("readyok") === 0) {
+    if (line.indexOf("readyok") >= 0) {
       if (waitingFence) {
         waitingFence = false;
         if (queuedSearch) {
@@ -375,6 +379,60 @@
     }
   }
 
+  /* ---------------- Optional Lichess Cloud Eval (Depth 40-60 in ~90ms) ---------------- */
+  function queryLichessCloud(fen, multiPv, timeoutMs) {
+    if (typeof fetch !== "function" || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      return Promise.resolve(null);
+    }
+    var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, timeoutMs || 550);
+    var url = "https://lichess.org/api/cloud-eval?fen=" + encodeURIComponent(fen) + "&multiPv=" + (multiPv || 1);
+    return fetch(url, {
+      method: "GET",
+      headers: { "Accept": "application/json" },
+      signal: ctrl ? ctrl.signal : undefined
+    })
+      .then(function (r) {
+        clearTimeout(timer);
+        if (!r.ok) return null;
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.pvs) || !data.pvs.length) return null;
+        var turn = fen.split(" ")[1] === "b" ? "b" : "w";
+        var lines = [];
+        for (var i = 0; i < data.pvs.length; i++) {
+          var item = data.pvs[i];
+          if (!item || !item.moves) continue;
+          var pv = item.moves.trim().split(/\s+/);
+          if (!pv[0] || !isLegalUci(fen, pv[0])) continue;
+          // Lichess cloud-eval returns cp/mate from White's perspective; convert to side-to-move perspective
+          var cp = item.cp != null ? (turn === "w" ? item.cp : -item.cp) : null;
+          var mate = item.mate != null ? (turn === "w" ? item.mate : -item.mate) : null;
+          lines.push({
+            multipv: i + 1,
+            depth: data.depth || 40,
+            cp: cp,
+            mate: mate,
+            pv: pv
+          });
+        }
+        if (!lines.length) return null;
+        return {
+          bestmove: lines[0].pv[0],
+          info: lines[0],
+          lines: lines,
+          engineName: "Lichess Cloud ☁️",
+          source: "cloud",
+          fen: fen
+        };
+      })
+      .catch(function () {
+        clearTimeout(timer);
+        return null;
+      });
+  }
+
   function analyze(fen, opts, onInfo) {
     opts = opts || {};
     var modeId = opts.mode || (opts.quick ? "bullet" : "blitz");
@@ -382,8 +440,10 @@
     var depth = opts.depth ? Math.min(params.depth, opts.depth) : params.depth;
     var movetime = opts.movetime ? Math.min(params.movetime, opts.movetime) : params.movetime;
     var multiPv = opts.multiPv ? Math.max(1, Math.min(3, opts.multiPv)) : 1;
+    var useCloud = opts.cloudEval !== false && params.elo >= 2500;
+    var t0 = Date.now();
 
-    return ensureEngine().then(function () {
+    var localPromise = ensureEngine().then(function () {
       return new Promise(function (resolve) {
         var job = {
           id: ++searchCounter,
@@ -394,7 +454,7 @@
           multiPv: multiPv,
           earlyMateDepth: params.mode.earlyMateDepth,
           earlyStopped: false,
-          startedAt: Date.now(),
+          startedAt: t0,
           resolve: resolve,
           latest: null,
           lines: {},
@@ -410,6 +470,30 @@
         } else {
           dispatchSearch(job);
         }
+      });
+    });
+
+    if (!useCloud) return localPromise;
+
+    // Race Lichess Cloud Eval (depth 40-60 in ~90ms) in parallel with local Stockfish:
+    // Zero latency penalty on cache miss, instant grandmaster depth on cache hit!
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      queryLichessCloud(fen, multiPv, Math.min(550, Math.max(260, movetime))).then(function (cloudRes) {
+        if (settled || !cloudRes || !cloudRes.bestmove) return;
+        settled = true;
+        cloudRes.elapsedMs = Date.now() - t0;
+        stop();
+        resolve(cloudRes);
+      });
+      localPromise.then(function (localRes) {
+        if (settled) return;
+        settled = true;
+        resolve(localRes);
+      }).catch(function (err) {
+        if (settled) return;
+        settled = true;
+        reject(err);
       });
     });
   }

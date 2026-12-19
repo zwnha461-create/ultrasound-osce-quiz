@@ -30,12 +30,14 @@
     padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));
   }
   button{font:inherit;color:inherit;cursor:pointer}
-  .wrap{max-width:600px;margin:0 auto;padding:14px 14px 36px}
+  .wrap{max-width:600px;margin:0 auto;padding:14px 14px 36px;display:flex;flex-direction:column}
+  .lead{order:0} #stage{order:1} #btnPhoto{order:2} details.more{order:3} #liveRow{order:4}
+  #status{order:5} #result{order:6} .power{order:7} #fixBox{order:8} .fair{order:9}
   .lead{font-size:16px;line-height:1.75;margin:2px 2px 12px;color:var(--muted)}
   .lead b{color:var(--ink)}
 
   .stage{
-    position:relative;width:100%;aspect-ratio:1/1;max-height:72vh;margin:0 auto;
+    position:relative;width:min(100%,calc(74vh * var(--ar,1)));aspect-ratio:var(--ar,1)/1;margin:0 auto;
     background:#0a0f08;border-radius:18px;overflow:hidden;box-shadow:var(--shadow);
   }
   .stage video,.stage img.shot{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
@@ -49,14 +51,15 @@
   .stage .empty>*{position:relative;z-index:1}
   .stage .empty .big{font-size:56px;line-height:1}
   .stage .empty p{margin:0;font-size:16px;line-height:1.8}
-  .guide{position:absolute;border:3px dashed rgba(163,230,53,.95);border-radius:6px;pointer-events:none;
+  .guide{position:absolute;z-index:3;border:3px dashed rgba(163,230,53,.95);border-radius:6px;pointer-events:none;
     box-shadow:0 0 0 9999px rgba(5,10,4,.38)}
-  .overlay{position:absolute;pointer-events:none}
+  .overlay{position:absolute;inset:0;z-index:2;pointer-events:none}
   .overlay svg{width:100%;height:100%;display:block;overflow:visible}
   .scanbadge{
     position:absolute;top:10px;inset-inline-start:10px;z-index:5;
     background:rgba(8,14,5,.82);color:#d9f99d;border:1px solid rgba(163,230,53,.5);
     padding:6px 12px;border-radius:999px;font-size:13.5px;font-weight:600;display:none;align-items:center;gap:7px;
+    max-width:calc(100% - 20px);line-height:1.5;
   }
   .scanbadge.on{display:inline-flex}
   .dot{width:9px;height:9px;border-radius:50%;background:var(--lime);animation:pulse 1s infinite}
@@ -254,7 +257,8 @@ var state={
   pos:{}, turn:"w", orient:"w", elo:2600,
   tool:null, selected:null, uncertain:{},
   best:null, analyzing:false, undoStack:[],
-  photoBox:null, camStream:null, facing:"environment",
+  photoBox:null, photoQuad:null, photoOrient:"w", photoAspect:1, seq:0,
+  camStream:null, facing:"environment",
   scanTimer:null, lastScanFen:null, stableCount:0, lastAnalyzedFen:null,
   hasPosition:false
 };
@@ -290,40 +294,55 @@ function pxAt(img,x,y){
   var i=(y*img.width+x)*4, d=img.data;
   return [d[i],d[i+1],d[i+2]];
 }
+function sampleImg(img,x,y){
+  x=Math.max(0,Math.min(img.width-1.001,x));
+  y=Math.max(0,Math.min(img.height-1.001,y));
+  var x0=x|0,y0=y|0,fx=x-x0,fy=y-y0,d=img.data,W=img.width;
+  var i00=(y0*W+x0)*4,i10=i00+4,i01=i00+W*4,i11=i01+4,out=[0,0,0];
+  for(var ch=0;ch<3;ch++){
+    out[ch]=(d[i00+ch]*(1-fx)+d[i10+ch]*fx)*(1-fy)
+           +(d[i01+ch]*(1-fx)+d[i11+ch]*fx)*fy;
+  }
+  return out;
+}
 function colorDist(a,b){
   var dr=a[0]-b[0],dg=a[1]-b[1],db=a[2]-b[2];
   return Math.sqrt(dr*dr+dg*dg+db*db);
 }
-function cellBg(img,x0,y0,cell){
-  var pts=[[x0+cell*.10,y0+cell*.10],[x0+cell*.90,y0+cell*.10],
-           [x0+cell*.10,y0+cell*.90],[x0+cell*.90,y0+cell*.90]]
-    .map(function(p){return pxAt(img,p[0],p[1]);});
-  // pick the point closest to the others (rejects label/piece corners)
-  var best=pts[0],bestScore=1e18;
-  pts.forEach(function(p){
-    var s=0; pts.forEach(function(q){s+=colorDist(p,q);});
-    if(s<bestScore){bestScore=s;best=p;}
-  });
-  return best;
+function quadFromBox(b){
+  return [{x:b.x,y:b.y},{x:b.x+b.w,y:b.y},{x:b.x+b.w,y:b.y+b.h},{x:b.x,y:b.y+b.h}];
 }
-function boardScore(img,x,y,size){
-  var d=img.data,W=img.width,H=img.height,cell=size/8;
-  var sums=[0,0,0,0,0,0],counts=[0,0],cells=new Float32Array(64*3);
+function quadPoint(q,u,v){
+  var topX=q[0].x+(q[1].x-q[0].x)*u, topY=q[0].y+(q[1].y-q[0].y)*u;
+  var botX=q[3].x+(q[2].x-q[3].x)*u, botY=q[3].y+(q[2].y-q[3].y)*u;
+  return {x:topX+(botX-topX)*v, y:topY+(botY-topY)*v};
+}
+function quadBounds(q){
+  var xs=q.map(function(p){return p.x;}), ys=q.map(function(p){return p.y;});
+  var x=Math.min.apply(null,xs), y=Math.min.apply(null,ys);
+  return {x:x,y:y,w:Math.max.apply(null,xs)-x,h:Math.max.apply(null,ys)-y};
+}
+function boardScoreQuad(img,q,fast){
+  var samples=[[],[]],cells=new Float32Array(64*3);
+  var offs=fast?[[.13,.13],[.87,.87]]:[[.13,.13],[.87,.13],[.13,.87],[.87,.87]];
   for(var r=0;r<8;r++)for(var c=0;c<8;c++){
-    var x0=x+c*cell,y0=y+r*cell,br=0,bg2=0,bb=0;
-    for(var k=0;k<4;k++){
-      var px=Math.round(x0+cell*(k%2?.86:.14)),py=Math.round(y0+cell*(k<2?.14:.86));
-      px=px<0?0:(px>=W?W-1:px);py=py<0?0:(py>=H?H-1:py);
-      var i=(py*W+px)*4;
-      br+=d[i]/4;bg2+=d[i+1]/4;bb+=d[i+2]/4;
+    var br=0,bg2=0,bb=0;
+    for(var k=0;k<offs.length;k++){
+      var p=quadPoint(q,(c+offs[k][0])/8,(r+offs[k][1])/8);
+      var col=pxAt(img,p.x,p.y);
+      br+=col[0]/offs.length;bg2+=col[1]/offs.length;bb+=col[2]/offs.length;
+      samples[(r+c)%2].push(col);
     }
     var idx=(r*8+c)*3;
     cells[idx]=br;cells[idx+1]=bg2;cells[idx+2]=bb;
-    var par=(r+c)%2;
-    sums[par*3]+=br;sums[par*3+1]+=bg2;sums[par*3+2]+=bb;counts[par]++;
   }
-  var mean=[[sums[0]/counts[0],sums[1]/counts[0],sums[2]/counts[0]],
-            [sums[3]/counts[1],sums[4]/counts[1],sums[5]/counts[1]]];
+  function medianColor(list){
+    return [0,1,2].map(function(ch){
+      var vals=list.map(function(c){return c[ch];}).sort(function(a,b){return a-b;});
+      return vals[Math.floor(vals.length/2)];
+    });
+  }
+  var mean=[medianColor(samples[0]),medianColor(samples[1])];
   var sep=colorDist(mean[0],mean[1]),dev=0;
   for(var j=0;j<64;j++){
     var m=mean[(((j>>3)+(j&7))%2)];
@@ -332,25 +351,102 @@ function boardScore(img,x,y,size){
   }
   dev/=64;
   // edge term: checker pattern must STOP at the border; if the strip just
-  // outside a side continues it, the box is shifted by a cell
+  // outside a side continues it, the quad is shifted by a cell
   var edgePen=0,edgeN=0;
-  function outside(cx,cy,par){
-    cx=Math.round(cx);cy=Math.round(cy);
-    if(cx<0||cy<0||cx>=W||cy>=H)return;
-    var i=(cy*W+cx)*4,p=[d[i],d[i+1],d[i+2]];
-    var dExp=colorDist(p,mean[par]),dOther=colorDist(p,mean[1-par]);
+  function outside(u,v,par){
+    var p=quadPoint(q,u,v);
+    if(p.x<0||p.y<0||p.x>=img.width||p.y>=img.height)return;
+    var col=pxAt(img,p.x,p.y);
+    var dExp=colorDist(col,mean[par]),dOther=colorDist(col,mean[1-par]);
     edgeN++;
     if(dExp<sep*.5&&dExp<dOther)edgePen+=1-dExp/(sep*.5);
   }
   for(var i2=0;i2<8;i2++){
-    var mid=(i2+.5)*cell;
-    outside(x-cell*.5,y+mid,(i2+1)%2);
-    outside(x+size+cell*.5,y+mid,i2%2);
-    outside(x+mid,y-cell*.5,(i2+1)%2);
-    outside(x+mid,y+size+cell*.5,i2%2);
+    var mid=(i2+.5)/8;
+    outside(-.5/8,mid,(i2+1)%2);
+    outside(1+.5/8,mid,i2%2);
+    outside(mid,-.5/8,(i2+1)%2);
+    outside(mid,1+.5/8,i2%2);
   }
   var edge=edgeN?edgePen/edgeN:0;
   return {score:sep-1.15*dev-edge*sep*.9,sep:sep,dev:dev,mean:mean};
+}
+function boardScore(img,x,y,size){
+  return boardScoreQuad(img,quadFromBox({x:x,y:y,w:size,h:size}));
+}
+function refineQuad(img,q){
+  // hill-climb the 4 corners so a tilted / perspective board lines up
+  var b=quadBounds(q),cell=Math.max(b.w,b.h)/8;
+  var origin=q.map(function(p){return {x:p.x,y:p.y};});
+  var best=q.map(function(p){return {x:p.x,y:p.y};});
+  var bestScore=boardScoreQuad(img,best).score;
+  [.10,.05,.025,.012].forEach(function(frac){
+    var step=cell*frac,improved=true,guard=0;
+    while(improved&&guard++<6){
+      improved=false;
+      for(var ci=0;ci<4;ci++){
+        var dirs=[[step,0],[-step,0],[0,step],[0,-step],
+                  [step,step],[step,-step],[-step,step],[-step,-step]];
+        for(var di=0;di<8;di++){
+          var cand=best.map(function(p){return {x:p.x,y:p.y};});
+          cand[ci].x+=dirs[di][0];cand[ci].y+=dirs[di][1];
+          if(Math.abs(cand[ci].x-origin[ci].x)>cell*.6||
+             Math.abs(cand[ci].y-origin[ci].y)>cell*.6)continue;
+          var sc=boardScoreQuad(img,cand).score;
+          if(sc>bestScore+.01){bestScore=sc;best=cand;improved=true;}
+        }
+      }
+    }
+  });
+  return best;
+}
+function refineQuadFull(img,q){
+  var ds=downscaleImg(img,460);
+  var scaled=q.map(function(p){return {x:p.x*ds.scale,y:p.y*ds.scale};});
+  var refined=refineQuad(ds.img,scaled);
+  var inv=1/ds.scale;
+  return refined.map(function(p){return {x:p.x*inv,y:p.y*inv};});
+}
+function coarseCandidates(img){
+  // rescue search when the fast detector misses (board small in frame etc.)
+  var ds=downscaleImg(img,340),im=ds.img;
+  var W=im.width,H=im.height,minDim=Math.min(W,H),cands=[];
+  for(var size=minDim*.22;size<=minDim*1.001;size+=Math.max(3,minDim*.025)){
+    var step=Math.max(3,size/13);
+    for(var y=0;y+size<=H+1;y+=step)for(var x=0;x+size<=W+1;x+=step){
+      var sc=boardScoreQuad(im,quadFromBox({x:x,y:y,w:size,h:size}),true);
+      if(sc.sep<22)continue;
+      cands.push({x:x,y:y,w:size,score:sc.score+size/minDim*7});
+    }
+  }
+  cands.sort(function(a,b){return b.score-a.score;});
+  var picked=[];
+  for(var i=0;i<cands.length&&picked.length<24;i++){
+    var c=cands[i],dup=false;
+    for(var j=0;j<picked.length;j++){
+      if(Math.abs(picked[j].x-c.x)<c.w*.35&&Math.abs(picked[j].y-c.y)<c.w*.35&&
+         Math.abs(picked[j].w-c.w)<c.w*.22){dup=true;break;}
+    }
+    if(!dup)picked.push(c);
+  }
+  var quads=picked.map(function(c){
+    return refineQuad(im,quadFromBox({x:c.x,y:c.y,w:c.w,h:c.w}));
+  });
+  quads.sort(function(a,b){
+    return boardScoreQuad(im,b).score-boardScoreQuad(im,a).score;
+  });
+  var out=[],inv=1/ds.scale;
+  quads.forEach(function(q){
+    if(out.length>=5)return;
+    var b=quadBounds(q),dup=false;
+    out.forEach(function(o){
+      var ob=quadBounds(o);
+      if(Math.abs(ob.x-b.x*inv)<b.w*inv*.3&&Math.abs(ob.y-b.y*inv)<b.h*inv*.3&&
+         Math.abs(ob.w-b.w*inv)<b.w*inv*.2)dup=true;
+    });
+    if(!dup)out.push(q.map(function(p){return {x:p.x*inv,y:p.y*inv};}));
+  });
+  return out;
 }
 function downscaleImg(img,maxDim){
   var scale=Math.min(1,maxDim/Math.max(img.width,img.height));
@@ -522,25 +618,30 @@ function fillHoles(mask,N){
   for(var j=0;j<N*N;j++) if(!outside[j]) out[j]=true;
   return out;
 }
-function classifyCell(img,x0,y0,cell,refColors){
-  var bg=cellBg(img,x0,y0,cell);
+function classifyCell(sample,refColors){
+  var corners=[sample(.10,.10),sample(.90,.10),sample(.10,.90),sample(.90,.90)];
+  var bg=corners[0],bestScore=1e18;
+  corners.forEach(function(p){
+    var s=0;corners.forEach(function(q){s+=colorDist(p,q);});
+    if(s<bestScore){bestScore=s;bg=p;}
+  });
   // highlighted square (last-move tint): its bg matches neither square color
   var highlighted=refColors&&
     Math.min(colorDist(bg,refColors[0]),colorDist(bg,refColors[1]))>34;
   var N=40,mask=new Array(N*N).fill(false),lums=new Array(N*N).fill(0);
   for(var gy=0;gy<N;gy++)for(var gx=0;gx<N;gx++){
     var fx=.05+.90*gx/(N-1), fy=.02+.96*gy/(N-1);
-    var p=pxAt(img,x0+fx*cell,y0+fy*cell);
+    var p=sample(fx,fy);
     lums[gy*N+gx]=.299*p[0]+.587*p[1]+.114*p[2];
     var isPiece;
-    if(highlighted||!refColors)isPiece=colorDist(p,bg)>30;
+    if(highlighted||!refColors)isPiece=colorDist(p,bg)>32;
     else isPiece=Math.min(colorDist(p,refColors[0]),
-                          colorDist(p,refColors[1]))>30;
+                          colorDist(p,refColors[1]))>32;
     if(isPiece)mask[gy*N+gx]=true;
   }
   mask=largestComponent(mask,N);
   var count=0;mask.forEach(function(m){if(m)count++;});
-  if(count/(N*N)<.03) return null;
+  if(count/(N*N)<.03||count/(N*N)>.82) return null;
   var filledMask=fillHoles(mask,N),filledCount=0;
   filledMask.forEach(function(m){if(m)filledCount++;});
   // a border/frame artifact would "fill" the whole cell: reject that fill
@@ -644,15 +745,22 @@ function classifyCell(img,x0,y0,cell,refColors){
     scores:scored,hFrac:hFrac,wFrac:wFrac
   };
 }
-function classifyGrid(img,box){
-  var cell=box.w/8,grid=[],occupied=0;
-  var ref=boardScore(img,box.x,box.y,box.w).mean;
+function classifyGrid(img,boxOrQuad){
+  var quad=boxOrQuad.quad||quadFromBox(boxOrQuad);
+  var grid=[],occupied=0;
+  var ref=boardScoreQuad(img,quad).mean;
   for(var r=0;r<8;r++){
     grid.push([]);
     for(var c=0;c<8;c++){
-      var res=classifyCell(img,box.x+c*cell,box.y+r*cell,cell,ref);
-      grid[r].push(res);
-      if(res)occupied++;
+      (function(r,c){
+        var sample=function(fx,fy){
+          var p=quadPoint(quad,(c+fx)/8,(r+fy)/8);
+          return sampleImg(img,p.x,p.y);
+        };
+        var res=classifyCell(sample,ref);
+        grid[r].push(res);
+        if(res)occupied++;
+      })(r,c);
     }
   }
   // enforce exactly one king per color
@@ -756,49 +864,98 @@ function orientationScore(grid,orient){
   }
   return score;
 }
-function recognizeImage(img,fallbackBox){
-  var box=detectBoard(img),usedFallback=false;
-  if(!box&&fallbackBox){box=fallbackBox;usedFallback=true;}
-  if(!box)return null;
-  // self-tune: try small offsets, keep the reading with highest confidence
-  var cg=null,bestQ=-1e18,cell0=box.w/8;
-  [-.035,0,.035].forEach(function(fx){
-    [-.035,0,.035].forEach(function(fy){
-      var cand={x:box.x+fx*cell0,y:box.y+fy*cell0,w:box.w,h:box.h};
-      var trial=classifyGrid(img,cand),q=0,nw=0,nb=0;
-      trial.grid.forEach(function(row){row.forEach(function(res){
-        if(res){
-          q+=Math.min(res.margin,.2)+Math.min(res.conf,.8)*.2;
-          if(res.color==="w")nw++;else nb++;
-        }
-      });});
-      // a chess position has at most 32 pieces, 16 per side
-      q-=Math.max(0,trial.occupied-32)*1.2;
-      q-=Math.max(0,nw-16)*1.2+Math.max(0,nb-16)*1.2;
-      if(q>bestQ){bestQ=q;cg=trial;box=cand;}
-    });
-  });
+function evalQuad(img,quad){
+  var cg=classifyGrid(img,{quad:quad});
   var sW=orientationScore(cg.grid,"w"),sB=orientationScore(cg.grid,"b");
   var orient=sW>=sB?"w":"b";
   var pos=gridToPos(cg.grid,orient);
-  // turn: bottom side moves (puzzle convention), unless illegal
-  var turn=orient;
+  var turn=orient,legal=false;
   if(typeof Chess!=="undefined"){
-    function legal(t){
+    var legalFor=function(t){
       var fen=posToFen(pos,t);
       if(!new Chess().validate_fen(fen).valid)return false;
       var opp=t==="w"?"b":"w";
       return !new Chess(posToFen(pos,opp)).in_check();
-    }
-    if(!legal(turn)&&legal(turn==="w"?"b":"w"))turn=turn==="w"?"b":"w";
+    };
+    if(legalFor(turn))legal=true;
+    else if(legalFor(turn==="w"?"b":"w")){turn=turn==="w"?"b":"w";legal=true;}
   }
+  var q=0,nw=0,nb=0,wk=0,bk=0,counts={w:{},b:{}};
+  cg.grid.forEach(function(row){row.forEach(function(res){
+    if(res){
+      q+=Math.min(res.margin,.2)+Math.min(res.conf,.8)*.2;
+      if(res.color==="w")nw++;else nb++;
+      if(res.type==="k"){if(res.color==="w")wk++;else bk++;}
+      counts[res.color][res.type]=(counts[res.color][res.type]||0)+1;
+    }
+  });});
+  // implausible piece counts (13 rooks = misaligned quad) read confidently but wrong
+  ["w","b"].forEach(function(color){
+    var c=counts[color];
+    q-=Math.max(0,(c.q||0)-1)*.6+Math.max(0,(c.r||0)-2)*.6
+      +Math.max(0,(c.b||0)-2)*.6+Math.max(0,(c.n||0)-2)*.6;
+  });
+  q-=Math.max(0,cg.occupied-32)*1.2;
+  q-=Math.max(0,nw-16)*1.2+Math.max(0,nb-16)*1.2;
+  if(wk!==1||bk!==1)q-=4;
+  if(!legal)q-=4;
+  q+=orientationScore(cg.grid,orient)*.2;
+  q+=Math.min(boardScoreQuad(img,quad).score,120)*.02;
   var uncertain={};
   Object.keys(pos).forEach(function(sq){
     if(pos[sq].margin<.06)uncertain[sq]=true;
     delete pos[sq].margin;
   });
-  return {box:box,usedFallback:usedFallback,grid:cg.grid,occupied:cg.occupied,
-          orient:orient,turn:turn,pos:pos,uncertain:uncertain};
+  return {quad:quad,grid:cg.grid,occupied:cg.occupied,orient:orient,turn:turn,
+          pos:pos,uncertain:uncertain,quality:q,legal:legal,
+          bad:cg.occupied>34||cg.occupied<4||!legal};
+}
+function bestOfQuad(img,quad){
+  // corner refinement can drift on straight boards; keep whichever reads better
+  var plain=evalQuad(img,quad);
+  var refined=evalQuad(img,refineQuadFull(img,quad));
+  return refined.quality>plain.quality?refined:plain;
+}
+function recognizeImage(img,fallbackBox){
+  var best=null,usedFallback=false;
+  var box=detectBoard(img);
+  if(box)best=bestOfQuad(img,quadFromBox(box));
+  if(best&&(best.bad||best.quality<5.5)){
+    // detector sometimes locks one cell off; try whole-cell shifts
+    var q0=best.quad;
+    var ex={x:(q0[1].x-q0[0].x)/8,y:(q0[1].y-q0[0].y)/8};
+    var ey={x:(q0[3].x-q0[0].x)/8,y:(q0[3].y-q0[0].y)/8};
+    [[ex.x,ex.y],[-ex.x,-ex.y],[ey.x,ey.y],[-ey.x,-ey.y]].forEach(function(sh){
+      var shifted=q0.map(function(p){return {x:p.x+sh[0],y:p.y+sh[1]};});
+      var ev=bestOfQuad(img,shifted);
+      if(ev.quality>best.quality)best=ev;
+    });
+  }
+  if(!best||best.bad||best.quality<4.5){
+    var cands=coarseCandidates(img);
+    for(var i=0;i<cands.length;i++){
+      var ev=evalQuad(img,cands[i]);
+      if(!best||ev.quality>best.quality)best=ev;
+      if(best&&!best.bad&&best.quality>2)break;
+    }
+  }
+  if(!best&&fallbackBox){
+    best=evalQuad(img,quadFromBox(fallbackBox));
+    usedFallback=true;
+  }
+  if(!best)return null;
+  // self-tune: small shifts of the whole quad, keep the best reading
+  var bb=quadBounds(best.quad),cell=Math.max(bb.w,bb.h)/8;
+  [[.03,0],[-.03,0],[0,.03],[0,-.03]].forEach(function(sh){
+    var shifted=best.quad.map(function(p){
+      return {x:p.x+sh[0]*cell,y:p.y+sh[1]*cell};
+    });
+    var ev=evalQuad(img,shifted);
+    if(ev.quality>best.quality+.02)best=ev;
+  });
+  best.box=quadBounds(best.quad);
+  best.usedFallback=usedFallback;
+  return best;
 }
 /* RECOG-END */
 
@@ -834,6 +991,13 @@ function fenErrorAr(fen){
   });
   if(wk!==1||bk!==1)
     return "لازم ملك أبيض واحد وملك أسود واحد (الحين: أبيض "+wk+"، أسود "+bk+"). افتح «الرقعة المقروءة» تحت وصحّحها، أو صوّر من أقرب وبإضاءة أوضح.";
+  var total=Object.keys(state.pos).length,nw2=0,pawnsBad=false;
+  Object.keys(state.pos).forEach(function(sq){
+    if(state.pos[sq].color==="w")nw2++;
+    if(state.pos[sq].type==="p"&&(sq[1]==="1"||sq[1]==="8"))pawnsBad=true;
+  });
+  if(total>32||nw2>16||total-nw2>16||pawnsBad)
+    return "القراءة فيها قطع زايدة عن المعقول ("+total+" قطعة) — غالبًا الصورة مائلة أو بعيدة. صوّر الرقعة كاملة من فوقها مباشرة وقرّب أكثر، أو صحّح القطع في «الرقعة المقروءة» تحت.";
   if(typeof Chess==="undefined")return "مكتبة الشطرنج ما تحمّلت، حدّث الصفحة.";
   var v=new Chess().validate_fen(fen);
   if(!v.valid)return "الوضع المقروء غير قانوني. افتح «الرقعة المقروءة» وصحّح أي قطعة غلط، أو صوّر الرقعة كاملة من فوقها مباشرة.";
@@ -935,38 +1099,59 @@ function refreshPalette(){
 }
 
 /* ---------------- arrows / status / result ---------------- */
-function arrowSvg(from,to){
-  function center(sq){
-    var c=displayCell(FILES.indexOf(sq[0]),parseInt(sq[1],10));
-    return {x:(c.col+.5)*100,y:(c.row+.5)*100};
-  }
+function arrowSvg(from,to,center,cell){
   var a=center(from),b=center(to);
   var dx=b.x-a.x,dy=b.y-a.y,len=Math.sqrt(dx*dx+dy*dy)||1;
   var ux=dx/len,uy=dy/len,px=-uy,py=ux;
-  var sx=a.x+ux*30,sy=a.y+uy*30,ex=b.x-ux*34,ey=b.y-uy*34;
-  var hx1=ex-ux*30+px*17,hy1=ey-uy*30+py*17;
-  var hx2=ex-ux*30-px*17,hy2=ey-uy*30-py*17;
-  return '<svg viewBox="0 0 800 800" aria-hidden="true">'
-    +'<circle cx="'+a.x+'" cy="'+a.y+'" r="42" fill="none" stroke="#a3e635" stroke-width="11">'
-    +'<animate attributeName="r" values="38;46;38" dur="1.4s" repeatCount="indefinite"/>'
+  var sx=a.x+ux*cell*.30,sy=a.y+uy*cell*.30;
+  var ex=b.x-ux*cell*.34,ey=b.y-uy*cell*.34;
+  var hx1=ex-ux*cell*.30+px*cell*.17,hy1=ey-uy*cell*.30+py*cell*.17;
+  var hx2=ex-ux*cell*.30-px*cell*.17,hy2=ey-uy*cell*.30-py*cell*.17;
+  return '<circle cx="'+a.x+'" cy="'+a.y+'" r="'+(cell*.42)+'" fill="none" stroke="#a3e635" stroke-width="'+(cell*.11)+'">'
+    +'<animate attributeName="r" values="'+(cell*.38)+';'+(cell*.46)+';'+(cell*.38)+'" dur="1.4s" repeatCount="indefinite"/>'
     +'<animate attributeName="stroke-opacity" values="1;.55;1" dur="1.4s" repeatCount="indefinite"/></circle>'
-    +'<line x1="'+sx+'" y1="'+sy+'" x2="'+ex+'" y2="'+ey+'" stroke="#65a30d" stroke-width="17" stroke-linecap="round" opacity="0.92"/>'
+    +'<line x1="'+sx+'" y1="'+sy+'" x2="'+ex+'" y2="'+ey+'" stroke="#65a30d" stroke-width="'+(cell*.17)+'" stroke-linecap="round" opacity="0.92"/>'
     +'<polygon points="'+b.x+','+b.y+' '+hx1+','+hy1+' '+hx2+','+hy2+'" fill="#65a30d" opacity="0.95"/>'
-    +'<circle cx="'+b.x+'" cy="'+b.y+'" r="13" fill="#ecfccb" stroke="#65a30d" stroke-width="6"/>'
-    +'</svg>';
+    +'<circle cx="'+b.x+'" cy="'+b.y+'" r="'+(cell*.13)+'" fill="#ecfccb" stroke="#65a30d" stroke-width="'+(cell*.06)+'"/>';
+}
+function boardCenter(sq){
+  var c=displayCell(FILES.indexOf(sq[0]),parseInt(sq[1],10));
+  return {x:(c.col+.5)*100,y:(c.row+.5)*100};
+}
+function photoCenter(sq){
+  var file=FILES.indexOf(sq[0]),rank=parseInt(sq[1],10);
+  var col=state.photoOrient==="w"?file:7-file;
+  var row=state.photoOrient==="w"?8-rank:rank-1;
+  var p=quadPoint(state.photoQuad,(col+.5)/8,(row+.5)/8);
+  return {x:p.x*1000,y:p.y*1000*state.photoAspect};
 }
 function drawArrows(){
   var bo=$("boardOverlay"),po=$("photoOverlay");
-  if(!state.best){bo.innerHTML="";po.hidden=true;po.innerHTML="";return;}
-  var svg=arrowSvg(state.best.from,state.best.to);
-  bo.innerHTML=svg;
-  if(state.photoBox){
-    var bb=state.photoBox;
-    po.style.left=(bb.x*100)+"%";po.style.top=(bb.y*100)+"%";
-    po.style.width=(bb.w*100)+"%";po.style.height=(bb.h*100)+"%";
-    po.innerHTML=svg;po.hidden=false;
-  }else po.hidden=true;
+  bo.innerHTML=state.best
+    ? '<svg viewBox="0 0 800 800" aria-hidden="true">'
+      +arrowSvg(state.best.from,state.best.to,boardCenter,100)+'</svg>'
+    : "";
+  if(!state.photoQuad){po.hidden=true;po.innerHTML="";return;}
+  var H=1000*state.photoAspect;
+  var pts=state.photoQuad.map(function(p){
+    return (p.x*1000)+","+(p.y*H);
+  }).join(" ");
+  var bb=quadBounds(state.photoQuad);
+  var cell=Math.max(bb.w,bb.h/state.photoAspect)*1000/8;
+  var svg='<svg viewBox="0 0 1000 '+H+'" preserveAspectRatio="none" aria-hidden="true">'
+    +'<polygon points="'+pts+'" fill="none" stroke="#a3e635" stroke-width="'+Math.max(3,cell*.05)+'" opacity="0.9"/>';
+  state.photoQuad.forEach(function(p){
+    svg+='<circle cx="'+(p.x*1000)+'" cy="'+(p.y*H)+'" r="'+Math.max(5,cell*.09)+'" fill="#a3e635"/>';
+  });
+  if(state.best)svg+=arrowSvg(state.best.from,state.best.to,photoCenter,cell);
+  svg+='</svg>';
+  po.innerHTML=svg;po.hidden=false;
 }
+function showBadge(text){
+  $("scanText").textContent=text;
+  $("scanBadge").classList.add("on");
+}
+function hideBadge(){$("scanBadge").classList.remove("on");}
 function setStatus(msg,kind){
   var el=$("status");el.textContent=msg;
   el.className="status"+(kind?" "+kind:"");
@@ -1117,10 +1302,85 @@ function describeMove(fen,uci){
   else if(mv.san.indexOf("+")>=0)desc+=" — كش!";
   return {san:mv.san,desc:desc};
 }
+var PIECE_VAL={p:100,n:320,b:330,r:500,q:900,k:0};
+function evalChess(c){
+  var score=0;
+  for(var f=0;f<8;f++)for(var r=1;r<=8;r++){
+    var pc=c.get(FILES[f]+r);
+    if(!pc)continue;
+    var v=PIECE_VAL[pc.type];
+    if(pc.type==="p")v+=(pc.color==="w"?r-2:7-r)*6;
+    if(pc.type==="n"||pc.type==="b")v+=(3.5-Math.abs(3.5-f))+(3.5-Math.abs(4.5-r))*4;
+    score+=pc.color==="w"?v:-v;
+  }
+  return c.turn()==="w"?score:-score;
+}
+function negamax(c,depth,alpha,beta){
+  if(depth===0)return evalChess(c);
+  var moves=c.moves({verbose:true});
+  if(!moves.length)return c.in_check()?-100000-depth:0;
+  moves.sort(function(a,b){
+    return (b.captured?PIECE_VAL[b.captured]:0)-(a.captured?PIECE_VAL[a.captured]:0);
+  });
+  var best=-1e9;
+  for(var i=0;i<moves.length;i++){
+    c.move(moves[i]);
+    var sc=-negamax(c,depth-1,-beta,-alpha);
+    c.undo();
+    if(sc>best)best=sc;
+    if(best>alpha)alpha=best;
+    if(alpha>=beta)break;
+  }
+  return best;
+}
+function fallbackMove(fen){
+  var c=new Chess(fen),moves=c.moves({verbose:true});
+  if(!moves.length)return null;
+  moves.sort(function(a,b){
+    return (b.captured?PIECE_VAL[b.captured]:0)-(a.captured?PIECE_VAL[a.captured]:0);
+  });
+  var best=null,bestScore=-1e9;
+  moves.forEach(function(m){
+    c.move(m);
+    var sc=-negamax(c,2,-1e9,1e9);
+    c.undo();
+    if(sc>bestScore){bestScore=sc;best=m;}
+  });
+  return best?{uci:best.from+best.to+(best.promotion||""),score:bestScore}:null;
+}
+function finishWithMove(fen,uci,info,note){
+  state.best={from:uci.slice(0,2),to:uci.slice(2,4),promotion:uci[4],fen:fen,uci:uci};
+  state.lastAnalyzedFen=fen+"|"+state.elo;
+  drawArrows();
+  var d=describeMove(fen,uci);
+  if(info&&info.mate!==null&&info.mate!==undefined){
+    var mateWhite=state.turn==="w"?info.mate:-info.mate;
+    showResult({san:d.san,desc:d.desc,
+      evalText:mateWhite>0?"مات للأبيض":"مات للأسود",
+      depth:info.depth,mate:mateWhite,pvSan:uciToSanLine(fen,info.pv,10)});
+  }else if(info&&info.cp!==null&&info.cp!==undefined){
+    var whiteCp=state.turn==="w"?info.cp:-info.cp;
+    showResult({san:d.san,desc:d.desc,
+      evalText:(whiteCp>=0?"+":"")+(whiteCp/100).toFixed(2),
+      depth:info.depth,mate:null,pvSan:uciToSanLine(fen,info.pv,10)});
+  }else{
+    showResult({san:d.san,desc:d.desc,evalText:"—",
+      depth:info?info.depth:0,mate:null,
+      pvSan:info?uciToSanLine(fen,info.pv,10):d.san});
+  }
+  showBadge("النقلة: "+d.san+" — الدائرة حول القطعة والسهم لوجهتها");
+  setStatus((note||("النقلة جاهزة بقوة "+state.elo+": "))+d.desc
+    +". الدائرة على القطعة والسهم على وجهتها فوق الصورة.");
+  return d;
+}
 function analyzeCurrent(opts){
   opts=opts||{};
   var fen=buildFen(),err=fenErrorAr(fen);
-  if(err){setStatus(err,"warn");return Promise.resolve(null);}
+  if(err){
+    setStatus(err,"warn");
+    showBadge("الوضع غير قانوني — صحّح القطع تحت أو صوّر من جديد");
+    return Promise.resolve(null);
+  }
   var params=eloParams(state.elo);
   if(opts.quick){
     params={skill:params.skill,
@@ -1128,47 +1388,50 @@ function analyzeCurrent(opts){
             movetime:Math.min(params.movetime,2000)};
   }
   state.analyzing=true;
+  var seq=++state.seq;
   var turnAr=state.turn==="w"?"الأبيض":"الأسود";
+  showBadge("أحلّل بقوة "+state.elo+"… السهم بيظهر على الصورة");
   setStatus("Stockfish يفكّر بقوة "+state.elo+" في نقلة "+turnAr+"… السهم يظهر ويتحدّث أثناء التفكير.");
   var lastShown="";
+  var watchdog=setTimeout(function(){
+    if(seq!==state.seq||!state.analyzing)return;
+    state.seq++;state.analyzing=false;
+    var fb=fallbackMove(fen);
+    if(fb)finishWithMove(fen,fb.uci,null,
+      "المحرك الرئيسي تأخّر، فهذه نقلة من محرك احتياطي خفيف: ");
+  },35000);
   return engineAnalyze(fen,params,function(info){
+    if(seq!==state.seq)return;
     if(info.pv&&info.pv[0]&&info.pv[0]!==lastShown){
       lastShown=info.pv[0];
       state.best={from:info.pv[0].slice(0,2),to:info.pv[0].slice(2,4),
                   promotion:info.pv[0][4],fen:fen,uci:info.pv[0]};
       drawArrows();
+      showBadge("الأفضل حتى الآن: "+describeMove(fen,info.pv[0]).san+" — أكمّل التفكير…");
       setStatus("يفكّر بقوة "+state.elo+"… عمق "+info.depth+" — الأفضل حتى الآن: "
                 +describeMove(fen,info.pv[0]).san);
     }
   }).then(function(res){
+    clearTimeout(watchdog);
+    if(seq!==state.seq)return null;
     state.analyzing=false;
     if(!res||res.superseded||!res.bestmove||res.bestmove==="(none)")return null;
-    var uci=res.bestmove;
-    var info=res.info||{depth:0,cp:null,mate:null,pv:[uci]};
-    state.best={from:uci.slice(0,2),to:uci.slice(2,4),promotion:uci[4],fen:fen,uci:uci};
-    state.lastAnalyzedFen=fen+"|"+state.elo;
-    drawArrows();
-    var d=describeMove(fen,uci);
-    if(info.mate!==null&&info.mate!==undefined){
-      var mateWhite=state.turn==="w"?info.mate:-info.mate;
-      showResult({san:d.san,desc:d.desc,
-        evalText:mateWhite>0?"مات للأبيض":"مات للأسود",
-        depth:info.depth,mate:mateWhite,pvSan:uciToSanLine(fen,info.pv,10)});
-    }else if(info.cp!==null&&info.cp!==undefined){
-      var whiteCp=state.turn==="w"?info.cp:-info.cp;
-      showResult({san:d.san,desc:d.desc,
-        evalText:(whiteCp>=0?"+":"")+(whiteCp/100).toFixed(2),
-        depth:info.depth,mate:null,pvSan:uciToSanLine(fen,info.pv,10)});
-    }else{
-      showResult({san:d.san,desc:d.desc,evalText:"—",depth:info.depth,
-        mate:null,pvSan:uciToSanLine(fen,info.pv,10)});
-    }
-    setStatus("النقلة جاهزة بقوة "+state.elo+": "+d.desc
-      +". الدائرة على القطعة والسهم على وجهتها.");
+    var info=res.info||{depth:0,cp:null,mate:null,pv:[res.bestmove]};
+    finishWithMove(fen,res.bestmove,info);
     return res;
   }).catch(function(){
+    clearTimeout(watchdog);
+    if(seq!==state.seq)return null;
     state.analyzing=false;
-    setStatus("ما قدرت أحمّل محرك Stockfish. شيّك اتصال الإنترنت واضغط «حلّل الآن» في قسم التصحيح، أو صوّر من جديد.","err");
+    var fb=null;
+    try{fb=fallbackMove(fen);}catch(e){}
+    if(fb){
+      finishWithMove(fen,fb.uci,null,
+        "ما قدرت أحمّل Stockfish، فهذه نقلة من محرك احتياطي خفيف: ");
+    }else{
+      showBadge("تعثّر التحليل — اضغط «حلّل الآن» تحت");
+      setStatus("ما قدرت أحمّل محرك Stockfish. شيّك اتصال الإنترنت واضغط «حلّل الآن» في قسم التصحيح، أو صوّر من جديد.","err");
+    }
     return null;
   });
 }
@@ -1214,9 +1477,11 @@ function showShot(canvas){
   $("video").hidden=true;
   $("stageEmpty").style.display="none";
   $("guide").hidden=true;
-  $("scanBadge").classList.remove("on");
   if(state.scanTimer){clearInterval(state.scanTimer);state.scanTimer=null;}
-  $("stage").style.aspectRatio=canvas.width+" / "+canvas.height;
+  state.photoAspect=canvas.height/canvas.width;
+  var stage=$("stage");
+  stage.style.aspectRatio=canvas.width+" / "+canvas.height;
+  stage.style.setProperty("--ar",canvas.width/canvas.height);
 }
 function applyRecognition(res,sourceLabel,imgW,imgH){
   state.pos=res.pos;
@@ -1225,11 +1490,14 @@ function applyRecognition(res,sourceLabel,imgW,imgH){
   state.turn=res.turn;
   state.selected=null;state.best=null;hideResult();
   state.hasPosition=true;
+  state.photoOrient=res.orient;
+  state.photoQuad=res.quad.map(function(p){return {x:p.x/imgW,y:p.y/imgH};});
   state.photoBox={x:res.box.x/imgW,y:res.box.y/imgH,w:res.box.w/imgW,h:res.box.h/imgH};
-  renderBoard();
+  renderBoard();   // draws the board frame on the photo immediately
   var unc=Object.keys(res.uncertain).length;
   var err=fenErrorAr(buildFen());
   if(err){
+    showBadge("قرأت الرقعة (الإطار الأخضر) بس الوضع غير قانوني — صحّح القطع تحت");
     setStatus(sourceLabel+": قرأت "+res.occupied+" قطعة، بس "+err,"warn");
     $("fixBox").open=true;
     return false;
@@ -1239,38 +1507,66 @@ function applyRecognition(res,sourceLabel,imgW,imgH){
     +"، والدور على "+(res.turn==="w"?"الأبيض":"الأسود")+".";
   if(unc)msg+=" في "+unc+" قطعة غير مؤكدة (نقطة صفراء في قسم التصحيح).";
   msg+=" أحلّل بقوة "+state.elo+"…";
+  showBadge("وجدت الرقعة ✓ أقرأ القطع وأحلّل…");
   setStatus(msg);
   analyzeCurrent();
   return true;
 }
 function recognizeCanvas(canvas,sourceLabel){
-  var img=canvasToImg(canvas);
-  var side=Math.min(canvas.width,canvas.height)*.94;
-  var fb={x:(canvas.width-side)/2,y:(canvas.height-side)/2,w:side,h:side,found:false};
-  var res=recognizeImage(img,fb);
-  if(!res){
-    setStatus("ما لقيت رقعة واضحة في الصورة. صوّر الرقعة كاملة من فوقها مباشرة، بدون قصّ أطرافها.","warn");
-    return;
+  try{
+    var img=canvasToImg(canvas);
+    var side=Math.min(canvas.width,canvas.height)*.94;
+    var fb={x:(canvas.width-side)/2,y:(canvas.height-side)/2,w:side,h:side,found:false};
+    var res=recognizeImage(img,fb);
+    if(!res||res.occupied<4){
+      state.photoQuad=null;state.best=null;drawArrows();
+      showBadge("ما لقيت رقعة واضحة — قرّب وصوّر الرقعة كاملة من فوقها");
+      setStatus("ما لقيت رقعة واضحة في الصورة. خطوة واحدة: قرّب الجوال وصوّر الرقعة كاملة من فوقها مباشرة بدون قصّ أطرافها، أو ارفع لقطة شاشة من «خيارات ثانية».","warn");
+      return;
+    }
+    applyRecognition(res,sourceLabel,canvas.width,canvas.height);
+  }catch(e){
+    showBadge("صارت مشكلة بقراءة الصورة — صوّر من جديد");
+    setStatus("صارت مشكلة بقراءة الصورة. صوّر الرقعة من جديد، ويفضل لقطة شاشة إن أمكن.","err");
   }
-  applyRecognition(res,sourceLabel,canvas.width,canvas.height);
 }
 function handleFile(file){
   if(!file)return;
-  var url=URL.createObjectURL(file),img=new Image();
-  img.onload=function(){
-    var scale=Math.min(1,1400/Math.max(img.naturalWidth,img.naturalHeight));
+  showBadge("أفتح الصورة…");
+  setStatus("أفتح الصورة وأقرأ الرقعة…");
+  function process(source,w,h){
+    var scale=Math.min(1,1400/Math.max(w,h));
     var cv=document.createElement("canvas");
-    cv.width=Math.max(1,Math.round(img.naturalWidth*scale));
-    cv.height=Math.max(1,Math.round(img.naturalHeight*scale));
-    cv.getContext("2d").drawImage(img,0,0,cv.width,cv.height);
-    URL.revokeObjectURL(url);
+    cv.width=Math.max(1,Math.round(w*scale));
+    cv.height=Math.max(1,Math.round(h*scale));
+    cv.getContext("2d").drawImage(source,0,0,cv.width,cv.height);
     stopCamera(true);
+    state.photoQuad=null;state.best=null;
     showShot(cv);
-    setStatus("أقرأ الصورة…");
-    setTimeout(function(){recognizeCanvas(cv,"الصورة");},30);
-  };
-  img.onerror=function(){setStatus("ما قدرت أقرأ الصورة، جرّب صورة ثانية.","err");};
-  img.src=url;
+    drawArrows();
+    showBadge("أقرأ الرقعة من الصورة…");
+    setStatus("الصورة وصلت. أقرأ الرقعة والقطع…");
+    $("stage").scrollIntoView({behavior:"smooth",block:"start"});
+    setTimeout(function(){recognizeCanvas(cv,"الصورة");},80);
+  }
+  function fail(){
+    showBadge("ما قدرت أفتح الصورة — جرّب صورة ثانية");
+    setStatus("ما قدرت أقرأ الصورة، جرّب صورة ثانية أو لقطة شاشة.","err");
+  }
+  if(window.createImageBitmap){
+    createImageBitmap(file,{imageOrientation:"from-image"})
+      .then(function(bmp){process(bmp,bmp.width,bmp.height);})
+      .catch(function(){loadViaImg();});
+  }else loadViaImg();
+  function loadViaImg(){
+    var url=URL.createObjectURL(file),img=new Image();
+    img.onload=function(){
+      process(img,img.naturalWidth,img.naturalHeight);
+      URL.revokeObjectURL(url);
+    };
+    img.onerror=function(){URL.revokeObjectURL(url);fail();};
+    img.src=url;
+  }
 }
 
 /* ---------------- live camera ---------------- */
@@ -1297,6 +1593,8 @@ function startCamera(){
     video.srcObject=stream;video.hidden=false;
     $("shot").hidden=true;$("stageEmpty").style.display="none";
     $("stage").style.aspectRatio="1/1";
+    $("stage").style.setProperty("--ar",1);
+    state.photoAspect=1;state.photoQuad=null;state.best=null;drawArrows();
     $("guide").hidden=false;
     $("scanBadge").classList.add("on");
     $("scanText").textContent="أبحث عن الرقعة… خلّها داخل الإطار";
@@ -1374,6 +1672,10 @@ function startLiveScan(){
       state.selected=null;state.best=null;hideResult();
       state.hasPosition=true;
       state.photoBox={x:box.x/cv.width,y:box.y/cv.height,w:box.w/cv.width,h:box.h/cv.height};
+      state.photoOrient=orient;
+      state.photoQuad=quadFromBox(box).map(function(p){
+        return {x:p.x/cv.width,y:p.y/cv.height};
+      });
       renderBoard();
       $("scanText").textContent="ثبت الوضع ✓ أحلّل…";
       analyzeCurrent({quick:true}).then(function(){
@@ -1408,6 +1710,8 @@ function loadDemo(){
   }
   showShot(cv);
   state.photoBox={x:0,y:0,w:1,h:1};
+  state.photoOrient="w";
+  state.photoQuad=[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
   state.best=null;hideResult();
   renderBoard();
   setStatus("هذا مثال جاهز: الأبيض يلعب ويعطي مات في نقلة. أحلّله بقوة "+state.elo+" لتشوف الدائرة والسهم — وبعدها صوّر لغزك.");
@@ -1429,9 +1733,12 @@ $("btnShot").addEventListener("click",function(){
   var cv=captureFrame(1200);
   if(!cv){setStatus("الكاميرا لسه ما جهزت، انتظر ثانية وجرّب.","warn");return;}
   stopCamera(true);
+  state.photoQuad=null;state.best=null;
   showShot(cv);
+  drawArrows();
+  showBadge("أقرأ الرقعة من اللقطة…");
   setStatus("أقرأ اللقطة…");
-  setTimeout(function(){recognizeCanvas(cv,"اللقطة");},30);
+  setTimeout(function(){recognizeCanvas(cv,"اللقطة");},80);
 });
 $("btnDemo").addEventListener("click",loadDemo);
 $("btnApply").addEventListener("click",applyBestAndReply);

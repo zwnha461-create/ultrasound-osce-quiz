@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#0b0f0a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%234c8631'/><text x='50' y='72' font-size='64' text-anchor='middle' fill='white'>♞</text></svg>" />
+  <title>بصيرة الشطرنج — مساعد ألغاز الشطرنج بالكاميرا</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <main class="app-shell">
+    <!-- Minimal Luxury Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">♞</div>
+        <div class="brand-text">
+          <h1>بصيرة الشطرنج</h1>
+          <p>تحليل الألغاز بالكاميرا والبث المباشر محليًا</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btnTheme" type="button" aria-label="تبديل الوضع الليلي والنهاري">🌙</button>
+      </div>
+    </header>
+
+    <!-- Hero Viewport: Live Eval Bar + Photo/Video Stage -->
+    <section class="stage-row" aria-label="منطقة عرض الرقعة والنتيجة">
+      <div class="eval-bar-wrap" title="شريط التقييم اللحظي (الأبيض / الأسود)">
+        <div class="eval-bar-fill" id="evalBarFill"></div>
+      </div>
+      <div class="stage" id="stage">
+        <div class="stage-empty" id="stageEmpty">
+          <div class="hero-knight" aria-hidden="true">♞</div>
+          <p>اضغط «صوّر اللغز» أو افتح «بث مباشر لحظي» — أو اسحب صورة وأفلتها هنا</p>
+        </div>
+        <video id="video" playsinline muted hidden></video>
+        <img class="shot" id="shot" alt="صورة رقعة الشطرنج" hidden />
+        <div class="guide" id="guide" hidden></div>
+        <div class="overlay" id="photoOverlay" hidden></div>
+        <div class="scan-badge" id="scanBadge">
+          <span class="pulse-dot"></span>
+          <span id="scanText">جاهز…</span>
+        </div>
+        <div class="live-pill" id="livePill" hidden>مباشر</div>
+      </div>
+    </section>
+
+    <!-- Primary Controls: Capture + Live Stream -->
+    <section class="cta-grid">
+      <button class="btn-hero" id="btnPhoto" type="button">📷 صوّر اللغز</button>
+      <button class="btn-live" id="btnLive" type="button">🎥 بث مباشر لحظي</button>
+    </section>
+
+    <!-- Live Camera Controls (visible only during live stream) -->
+    <div class="live-controls" id="liveControls" hidden>
+      <button class="btn primary" id="btnFreeze" type="button" style="flex:1.6">📸 تثبيت اللقطة وتحليل عميق</button>
+      <button class="btn" id="btnFlipCam" type="button">🔄 الكاميرا</button>
+      <button class="btn" id="btnTorch" type="button" hidden>🔦 فلاش</button>
+    </div>
+
+    <!-- Subtle Secondary Actions -->
+    <div class="quick-links">
+      <button class="link-chip" id="btnUpload" type="button">🖼️ رفع لقطة شاشة</button>
+      <button class="link-chip" id="btnPaste" type="button">📋 لصق صورة</button>
+      <button class="link-chip" id="btnDemo" type="button">✨ تجربة لغز آخر</button>
+    </div>
+
+    <input type="file" id="camInput" accept="image/*" capture="environment" />
+    <input type="file" id="fileInput" accept="image/*" />
+
+    <!-- Engine Strength Slider (1000 - 3000) -->
+    <section class="card" aria-label="التحكم بقوة المحرك">
+      <div class="power-head">
+        <span class="power-title">قوة النقلات (Stockfish)</span>
+        <div class="power-readout">
+          <span class="power-tier" id="eloTier">قوي جدًا</span>
+          <span class="power-num" id="eloVal">2600</span>
+        </div>
+      </div>
+      <input
+        class="power-slider"
+        type="range"
+        id="eloSlider"
+        min="1000"
+        max="3000"
+        step="50"
+        value="2600"
+        aria-label="قوة النقلات من 1000 إلى 3000"
+      />
+      <div class="power-scale">
+        <span>1000</span><span>1500</span><span>2000</span><span>2500</span><span>3000</span>
+      </div>
+      <div class="preset-row">
+        <button class="preset-btn" type="button" data-elo="2000">افتتاحية • 2000</button>
+        <button class="preset-btn" type="button" data-elo="1500">وسط اللعبة • 1500</button>
+        <button class="preset-btn" type="button" data-elo="3000">ختام • 3000</button>
+      </div>
+      <p class="power-note" id="eloNote"></p>
+    </section>
+
+    <!-- Clear Status Banner -->
+    <div class="status-box" id="status" role="status" aria-live="polite">جارٍ تجهيز المحرك…</div>
+
+    <!-- Result Card -->
+    <section class="result-card" id="resultCard" aria-label="نتيجة التحليل">
+      <div class="result-top">
+        <div class="move-primary">
+          <span class="move-san" id="resSan">—</span>
+          <div class="move-desc-wrap">
+            <span class="move-desc" id="resDesc"></span>
+            <span class="move-reason" id="resReason"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="meta-chips">
+        <span class="chip">التقييم <b id="resEval">—</b></span>
+        <span class="chip">القوة <b id="resElo">—</b></span>
+        <span class="chip">العمق <b id="resDepth">—</b></span>
+        <span class="chip" id="resMateChip" hidden>مات في <b id="resMate">—</b></span>
+        <button class="chip chip-btn" id="btnQuickTurn" type="button" title="اضغط لتبديل دور اللاعب">
+          <span id="resTurnLabel">دور الأبيض ⇄</span>
+        </button>
+      </div>
+
+      <div class="pv-box">
+        <b>أفضل خط:</b> <span class="pv-line" id="resPv"></span>
+      </div>
+
+      <div class="multipv-bar">
+        <button class="multipv-toggle" id="btnMultiPv" type="button">عرض 3 نقلات مرشحة</button>
+      </div>
+      <div class="multipv-list" id="multipvList" hidden></div>
+
+      <div class="result-actions">
+        <button class="btn primary" id="btnApply" type="button" style="flex:2">نفّذ النقلة + رد الخصم</button>
+        <button class="btn" id="btnUndo" type="button">تراجع</button>
+      </div>
+    </section>
+
+    <!-- Collapsible Correction Board -->
+    <details class="fix-panel" id="fixBox">
+      <summary>
+        <span>♟️ تصحيح الرقعة المقروءة يدويًا</span>
+        <span class="unc-pill" id="uncPill" hidden>0 غير مؤكد</span>
+      </summary>
+
+      <div class="board-wrap">
+        <div class="board-grid" id="board" role="grid" aria-label="رقعة الشطرنج الرقمية"></div>
+        <div class="board-overlay" id="boardOverlay"></div>
+      </div>
+
+      <!-- 1-Tap Quick Swap Bar when tapping a square -->
+      <div class="quick-swap" id="quickSwap" hidden>
+        <div class="quick-swap-head">
+          <span>تعديل سريع للمربع <b id="quickSwapSq" style="direction:ltr"></b></span>
+          <button class="link-chip" id="btnCloseSwap" type="button">إغلاق</button>
+        </div>
+        <div class="palette" id="quickSwapGrid"></div>
+      </div>
+
+      <div class="palette" id="palette" aria-label="أدوات تعديل القطع"></div>
+      <p class="note-text">اضغط على أي مربع (خاصةً المعلّم بنقطة صفراء) لتبديل قطعته فورًا وإعادة التحليل تلقائيًا.</p>
+
+      <div class="row">
+        <button class="btn primary" id="btnAnalyze" type="button">حلّل الآن</button>
+        <button class="btn" id="btnFlipTurn" type="button">بدّل الدور</button>
+        <button class="btn" id="btnFlipBoard" type="button">اقلب الرقعة</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" id="btnCopyFen" type="button">نسخ FEN</button>
+        <button class="btn" id="btnStart" type="button">الوضع الابتدائي</button>
+        <button class="btn" id="btnClear" type="button">تفريغ</button>
+      </div>
+    </details>
+
+    <footer class="fair-footer">
+      مخصّص للألغاز والتدريب وتحليل المواقف التعليمية فقط — كل المعالجة تتم محليًا على جهازك دون رفع أي صورة إلى خوادم خارجية.
+    </footer>
+  </main>
+
+  <script src="lib/chess.min.js"></script>
+  <script src="js/vision.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

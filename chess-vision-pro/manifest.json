@@ -1,0 +1,11 @@
+{
+  "name": "بصيرة الشطرنج — مساعد الألغاز بالكاميرا",
+  "short_name": "بصيرة الشطرنج",
+  "description": "قراءة وتحليل ألغاز الشطرنج بالكاميرا والبث المباشر محليًا على جهازك باستخدام Stockfish",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b0f0a",
+  "theme_color": "#4c8631",
+  "dir": "rtl",
+  "lang": "ar"
+}

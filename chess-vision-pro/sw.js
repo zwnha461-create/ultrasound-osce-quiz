@@ -1,4 +1,4 @@
-const CACHE_NAME = "chess-vision-pro-v3";
+const CACHE_NAME = "chess-vision-pro-v4";
 const CORE_ASSETS = [
   "./",
   "./index.html",

@@ -219,35 +219,43 @@
     var samples = [[], []];
     var cells = new Float32Array(64 * 3);
     var offs = fast
-      ? [[0.13, 0.13], [0.87, 0.87]]
-      : [[0.12, 0.12], [0.88, 0.12], [0.12, 0.88], [0.88, 0.88]];
+      ? [[0.11, 0.11], [0.89, 0.89]]
+      : [[0.10, 0.10], [0.90, 0.10], [0.10, 0.90], [0.90, 0.90]];
     for (var r = 0; r < 8; r++) {
       for (var c = 0; c < 8; c++) {
-        var br = 0, bg2 = 0, bb = 0;
+        var cellSamples = [];
         for (var k = 0; k < offs.length; k++) {
           var p = applyHomography(H, (c + offs[k][0]) / 8, (r + offs[k][1]) / 8);
           var col = pxAt(img, p.x, p.y);
-          br += col[0]; bg2 += col[1]; bb += col[2];
+          cellSamples.push(col);
           samples[(r + c) & 1].push(col);
         }
-        var inv = 1 / offs.length;
+        // Per-cell median: a piece/highlight covering one or two corners
+        // must not drag the cell colour (muted brown/beige boards have far
+        // less colour separation than green ones, so robustness matters).
+        var med = medianColor(cellSamples);
         var idx = (r * 8 + c) * 3;
-        cells[idx] = br * inv;
-        cells[idx + 1] = bg2 * inv;
-        cells[idx + 2] = bb * inv;
+        cells[idx] = med[0];
+        cells[idx + 1] = med[1];
+        cells[idx + 2] = med[2];
       }
     }
     var mean = [medianColor(samples[0]), medianColor(samples[1])];
     var sep = colorDist(mean[0], mean[1]);
-    var dev = 0;
+    var devs = [];
     for (var j = 0; j < 64; j++) {
       var m = mean[((j >> 3) + (j & 7)) & 1];
       var dr = cells[j * 3] - m[0];
       var dg = cells[j * 3 + 1] - m[1];
       var db = cells[j * 3 + 2] - m[2];
-      dev += Math.sqrt(dr * dr + dg * dg + db * db);
+      devs.push(Math.sqrt(dr * dr + dg * dg + db * db));
     }
-    dev /= 64;
+    devs.sort(function (a, b) { return a - b; });
+    // Trimmed deviation: highlighted last-move squares and piece-covered
+    // corners are legitimate board cells, not evidence against the board.
+    var dev = 0, keep = 48;
+    for (var dj = 0; dj < keep; dj++) dev += devs[dj];
+    dev /= keep;
 
     // Edge penalty: checker pattern must terminate at the 4 borders
     var edgePen = 0, edgeN = 0;
@@ -278,8 +286,8 @@
     };
   }
 
-  function boardScore(img, x, y, size) {
-    return boardScoreQuad(img, quadFromBox({ x: x, y: y, w: size, h: size }));
+  function boardScore(img, x, y, size, sizeH) {
+    return boardScoreQuad(img, quadFromBox({ x: x, y: y, w: size, h: sizeH || size }));
   }
 
   // Mean colour jump across the 9x9 grid lines. True board borders/grid
@@ -347,8 +355,9 @@
     return best;
   }
 
+  var _dsCacheImg = null, _dsCache = null;
   function refineQuadFull(img, q) {
-    var ds = downscaleImg(img, 460);
+    var ds = _dsCacheImg === img ? _dsCache : (_dsCacheImg = img, _dsCache = downscaleImg(img, 460));
     var scaled = q.map(function (p) { return { x: p.x * ds.scale, y: p.y * ds.scale }; });
     var refined = refineQuad(ds.img, scaled);
     var inv = 1 / ds.scale;
@@ -373,18 +382,18 @@
       }
     }
     function energy(b) {
-      var cell = b.w / 8, s = 0;
+      var cellX = b.w / 8, cellY = (b.h || b.w) / 8, s = 0;
       for (var k = 0; k <= 8; k++) {
-        var gx = Math.round(b.x + k * cell);
-        var gy = Math.round(b.y + k * cell);
+        var gx = Math.round(b.x + k * cellX);
+        var gy = Math.round(b.y + k * cellY);
         if (gx >= 0 && gx < W) s += colProj[gx];
         if (gy >= 0 && gy < H) s += rowProj[gy];
       }
       return s;
     }
-    var origin = { x: box.x, y: box.y, w: box.w };
+    var origin = { x: box.x, y: box.y, w: box.w, h: box.h || box.w };
     var best = { x: box.x, y: box.y, w: box.w, h: box.h };
-    var bestE = energy(best) + boardScore(img, best.x, best.y, best.w).score * 300;
+    var bestE = energy(best) + boardScore(img, best.x, best.y, best.w, best.h).score * 300;
     var cell = box.w / 8, maxDrift = cell * 0.30;
     for (var iter = 0; iter < 3; iter++) {
       var step = Math.max(0.5, cell * 0.05 / Math.pow(2, iter));
@@ -392,11 +401,17 @@
       for (var dx = -range; dx <= range; dx += step) {
         for (var dy = -range; dy <= range; dy += step) {
           for (var dsz = -range; dsz <= range; dsz += step) {
-            var cand = { x: best.x + dx, y: best.y + dy, w: best.w + dsz, h: best.w + dsz };
-            if (cand.w < 40 || cand.x < -3 || cand.y < -3 || cand.x + cand.w > W + 3 || cand.y + cand.h > H + 3) continue;
-            if (Math.abs(cand.x - origin.x) > maxDrift || Math.abs(cand.y - origin.y) > maxDrift || Math.abs(cand.w - origin.w) > maxDrift) continue;
-            var e = energy(cand) + boardScore(img, cand.x, cand.y, cand.w).score * 300;
-            if (e > bestE) { bestE = e; best = cand; }
+            // Uniform scale plus aspect tweak: a photographed board is a
+            // perspective rectangle (wider or taller than square), not a
+            // square. Colour pattern itself is theme-agnostic.
+            for (var dasp = -range; dasp <= range; dasp += step * 2) {
+              var cand = { x: best.x + dx, y: best.y + dy, w: best.w + dsz + dasp, h: best.h + dsz - dasp };
+              if (cand.w < 40 || cand.h < 40 || cand.x < -3 || cand.y < -3 || cand.x + cand.w > W + 3 || cand.y + cand.h > H + 3) continue;
+              if (Math.abs(cand.x - origin.x) > maxDrift || Math.abs(cand.y - origin.y) > maxDrift ||
+                  Math.abs(cand.w - origin.w) > maxDrift || Math.abs(cand.h - origin.h) > maxDrift) continue;
+              var e = energy(cand) + boardScore(img, cand.x, cand.y, cand.w, cand.h).score * 300;
+              if (e > bestE) { bestE = e; best = cand; }
+            }
           }
         }
       }
@@ -444,76 +459,144 @@
         colProj[x] += gx; rowProj[y] += gy;
       }
     }
-    var minCell = minDim * 0.30 / 8, maxCell = minDim / 8;
-    var xs = axisCandidates(colProj, W, minCell, maxCell);
-    var ys = axisCandidates(rowProj, H, minCell, maxCell);
-    var best = null;
+    var minCell = minDim * 0.42 / 8;
+    var xs = axisCandidates(colProj, W, minCell, W / 8);
+    var ys = axisCandidates(rowProj, H, minCell, H / 8);
+    var best = null, combos = [];
     xs.forEach(function (cx) {
       ys.forEach(function (cy) {
         var ratio = cx.cell / cy.cell;
-        if (ratio < 0.90 || ratio > 1.10) return;
-        var size = (cx.cell + cy.cell) * 4;
-        var sc = boardScore(img, cx.start, cy.start, size);
-        var total = sc.score + size / minDim * 7;
+        // Perspective foreshortening: photographed boards routinely appear
+        // up to ~25% wider/taller than square. The checker test itself is
+        // colour-agnostic (two parity medians), so any contrasting theme
+        // (brown/beige, green, blue, grey) qualifies.
+        if (ratio < 0.76 || ratio > 1.32) return;
+        var bw = cx.cell * 8, bh = cy.cell * 8;
+        var sc = boardScore(img, cx.start, cy.start, bw, bh);
+        var total = sc.score + Math.min(bw, bh) / minDim * 7;
+        combos.push({ x: cx.start, y: cy.start, w: bw, h: bh, total: total, sep: sc.sep, dev: sc.dev });
         if (!best || total > best.total) {
-          best = { x: cx.start, y: cy.start, w: size, h: size, total: total, sep: sc.sep, dev: sc.dev };
+          best = { x: cx.start, y: cy.start, w: bw, h: bh, total: total, sep: sc.sep, dev: sc.dev };
         }
       });
     });
+    // Raw checker score rewards a quad shifted into the UI above the board
+    // (dark badge row + muted squares can separate better than the board
+    // itself). Refine the top combos as perspective quads and judge by
+    // grid-line alignment, which only the true board maximises.
+    combos.forEach(function (cb) {
+      cb.align = quadAlignScore(img, quadFromBox(cb)) + Math.min(cb.w, cb.h) / minDim * 7;
+    });
+    combos.sort(function (a, b) { return b.align - a.align; });
+    var refinedBest = null, tried = [];
+    for (var ci3 = 0; ci3 < combos.length && tried.length < 24; ci3++) {
+      var cb = combos[ci3], dup3 = false;
+      for (var tj = 0; tj < tried.length; tj++) {
+        if (Math.abs(tried[tj].x - cb.x) < cb.w * 0.12 &&
+            Math.abs(tried[tj].y - cb.y) < cb.h * 0.12 &&
+            Math.abs(tried[tj].w - cb.w) < cb.w * 0.08 &&
+            Math.abs(tried[tj].h - cb.h) < cb.h * 0.08) { dup3 = true; break; }
+      }
+      if (dup3) continue;
+      tried.push(cb);
+      var rq = refineQuad(img, quadFromBox(cb));
+      var rbs = boardScoreQuad(img, rq);
+      if (rbs.sep < 20 || rbs.dev > rbs.sep * 0.72) continue;
+      var rb = quadBounds(rq);
+      var rTotal = quadAlignScore(img, rq) + Math.min(rb.w, rb.h) / minDim * 7;
+      if (!refinedBest || rTotal > refinedBest.total) {
+        refinedBest = { x: rb.x, y: rb.y, w: rb.w, h: rb.h, quad: rq, total: rTotal, sep: rbs.sep, dev: rbs.dev };
+      }
+    }
+    if (refinedBest) best = refinedBest;
     if (!best || best.sep < 22 || best.dev > best.sep * 0.65) {
       var coarse = Math.max(4, minDim / 56);
-      for (var size2 = minDim * 0.30; size2 <= minDim; size2 += coarse * 1.6) {
+      var aspects = [0.84, 0.92, 1, 1.09, 1.18];
+      for (var size2 = minDim * 0.42; size2 <= minDim; size2 += coarse * 1.6) {
         var pstep = Math.max(4, size2 / 24);
-        for (var y2 = 0; y2 + size2 <= H + 2; y2 += pstep) {
-          for (var x2 = 0; x2 + size2 <= W + 2; x2 += pstep) {
-            var sc2 = boardScore(img, x2, y2, size2);
-            var tot2 = sc2.score + size2 / minDim * 7;
-            if (!best || tot2 > best.total) {
-              best = { x: x2, y: y2, w: size2, h: size2, total: tot2, sep: sc2.sep, dev: sc2.dev };
+        for (var ai = 0; ai < aspects.length; ai++) {
+          var bw2 = size2 * aspects[ai], bh2 = size2 / aspects[ai];
+          for (var y2 = 0; y2 + bh2 <= H + 2; y2 += pstep) {
+            for (var x2 = 0; x2 + bw2 <= W + 2; x2 += pstep) {
+              var sc2 = boardScore(img, x2, y2, bw2, bh2);
+              var tot2 = sc2.score + size2 / minDim * 7;
+              if (!best || tot2 > best.total) {
+                best = { x: x2, y: y2, w: bw2, h: bh2, total: tot2, sep: sc2.sep, dev: sc2.dev };
+              }
             }
           }
         }
       }
     }
-    if (!best || best.sep < 22 || best.dev > best.sep * 0.65) return null;
-    var aligned = alignGrid(img, best);
-    var sc4 = boardScore(img, aligned.x, aligned.y, aligned.w);
-    if (sc4.sep >= 22 && sc4.dev <= sc4.sep * 0.68) best = aligned;
+    if (!best || best.sep < 20 || best.dev > best.sep * 0.72) return null;
+    if (!best.quad) {
+      var aligned = alignGrid(img, best);
+      var sc4 = boardScore(img, aligned.x, aligned.y, aligned.w, aligned.h);
+      if (sc4.sep >= 20 && sc4.dev <= sc4.sep * 0.72) best = aligned;
+    }
     var inv = 1 / ds.scale;
-    return { x: best.x * inv, y: best.y * inv, w: best.w * inv, h: best.w * inv, found: true };
+    var out = { x: best.x * inv, y: best.y * inv, w: best.w * inv, h: (best.h || best.w) * inv, found: true };
+    if (best.quad) out.quad = best.quad.map(function (pt) { return { x: pt.x * inv, y: pt.y * inv }; });
+    return out;
   }
 
   function coarseCandidates(img) {
-    var ds = downscaleImg(img, 340), im = ds.img;
+    var ds = downscaleImg(img, 460), im = ds.img;
     var W = im.width, H = im.height, minDim = Math.min(W, H), cands = [];
-    for (var size = minDim * 0.22; size <= minDim * 1.001; size += Math.max(3, minDim * 0.028)) {
-      var step = Math.max(3, size / 13);
-      for (var y = 0; y + size <= H + 1; y += step) {
-        for (var x = 0; x + size <= W + 1; x += step) {
-          var sc = boardScoreQuad(im, quadFromBox({ x: x, y: y, w: size, h: size }), true);
-          if (sc.sep < 20) continue;
-          cands.push({ x: x, y: y, w: size, score: sc.score + size / minDim * 7 });
+    var aspects2 = [0.84, 0.92, 1, 1.09, 1.18];
+    for (var size = minDim * 0.45; size <= minDim * 1.001; size += Math.max(3, minDim * 0.02)) {
+      var step = Math.max(3, size / 22);
+      for (var ai2 = 0; ai2 < aspects2.length; ai2++) {
+        var bw3 = size * aspects2[ai2], bh3 = size / aspects2[ai2];
+        for (var y = 0; y + bh3 <= H + 1; y += step) {
+          for (var x = 0; x + bw3 <= W + 1; x += step) {
+            var sc = boardScoreQuad(im, quadFromBox({ x: x, y: y, w: bw3, h: bh3 }), true);
+            if (sc.sep < 12) continue;
+            cands.push({ x: x, y: y, w: bw3, h: bh3, score: sc.score + size / minDim * 30 });
+          }
         }
       }
     }
-    cands.sort(function (a, b) { return b.score - a.score; });
+    // Only board-sized candidates, ranked by grid-line alignment: raw
+    // checker score is dominated by small fragments / dark UI with huge
+    // separation, which pushed the true muted board past rank 100.
+    cands = cands.filter(function (c) { return Math.min(c.w, c.h) >= minDim * 0.60; });
+    cands.forEach(function (c) {
+      c.align = quadAlignScore(im, quadFromBox({ x: c.x, y: c.y, w: c.w, h: c.h })) +
+        Math.min(c.w, c.h) / minDim * 30;
+    });
+    cands.sort(function (a, b) { return b.align - a.align; });
     var picked = [];
-    for (var i = 0; i < cands.length && picked.length < 20; i++) {
+    for (var i = 0; i < cands.length && picked.length < 60; i++) {
       var c = cands[i], dup = false;
       for (var j = 0; j < picked.length; j++) {
         if (Math.abs(picked[j].x - c.x) < c.w * 0.35 &&
             Math.abs(picked[j].y - c.y) < c.w * 0.35 &&
-            Math.abs(picked[j].w - c.w) < c.w * 0.22) {
+            Math.abs(picked[j].w - c.w) < c.w * 0.22 &&
+            Math.abs((picked[j].h || picked[j].w) - c.h) < c.h * 0.22) {
           dup = true; break;
         }
       }
       if (!dup) picked.push(c);
     }
-    var quads = picked.map(function (c) {
-      return refineQuad(im, quadFromBox({ x: c.x, y: c.y, w: c.w, h: c.w }));
+    // Raw checker score alone rewards board fragments and dark UI (huge
+    // separation, huge deviation). Grid-line alignment is the discriminator:
+    // only the true 8x8 board has colour jumps on all 9x9 lines.
+    picked.forEach(function (c) {
+      c.align = quadAlignScore(im, quadFromBox({ x: c.x, y: c.y, w: c.w, h: c.h || c.w })) +
+        Math.min(c.w, c.h || c.w) / minDim * 30;
+    });
+    picked.sort(function (a, b) { return b.align - a.align; });
+    var quads = [];
+    picked.slice(0, 12).forEach(function (c) {
+      var q0 = quadFromBox({ x: c.x, y: c.y, w: c.w, h: c.h || c.w });
+      quads.push(q0);
+      quads.push(refineQuad(im, q0));
     });
     quads.sort(function (a, b) {
-      return boardScoreQuad(im, b).score - boardScoreQuad(im, a).score;
+      var ba = quadBounds(a), bb2 = quadBounds(b);
+      return (quadAlignScore(im, b) + Math.min(bb2.w, bb2.h) / minDim * 30) -
+             (quadAlignScore(im, a) + Math.min(ba.w, ba.h) / minDim * 30);
     });
     var out = [], inv = 1 / ds.scale;
     quads.forEach(function (q) {
@@ -663,6 +746,23 @@
     var bgLum = luma(bg);
     var highlighted = refColors &&
       Math.min(colorDist(bg, refColors[0]), colorDist(bg, refColors[1])) > 30;
+    // Photographed boards often have a strong vertical illumination
+    // gradient (top rows darker/more saturated than bottom rows), so a
+    // single background colour makes the far half of the cell look like
+    // piece. Interpolate the background from top border to bottom border.
+    var topBg = medianColor([borderPts[0], borderPts[1], borderPts[4], borderPts[7]]);
+    var botBg = medianColor([borderPts[2], borderPts[3]]);
+    var useGradient = colorDist(topBg, botBg) > 14 && colorDist(topBg, botBg) < 95 &&
+      (!refColors || colorDist(refColors[0], refColors[1]) < 95);
+    function bgAt(fy) {
+      if (!useGradient) return bg;
+      var t = Math.max(0, Math.min(1, fy));
+      return [
+        topBg[0] + (botBg[0] - topBg[0]) * t,
+        topBg[1] + (botBg[1] - topBg[1]) * t,
+        topBg[2] + (botBg[2] - topBg[2]) * t
+      ];
+    }
 
     var N = 40;
     var mask = new Uint8Array(N * N);
@@ -676,10 +776,11 @@
         var p = sample(fx, fy);
         var lm = luma(p);
         lums[gy * N + gx] = lm;
-        var dLocal = colorDist(p, bg);
+        var rowBg = bgAt(fy);
+        var dLocal = colorDist(p, rowBg);
         var isPiece;
         if (highlighted || !refColors) {
-          isPiece = dLocal > 28 || Math.abs(lm - bgLum) > 26;
+          isPiece = dLocal > 28 || Math.abs(lm - luma(rowBg)) > 26;
         } else {
           var dRef = Math.min(colorDist(p, refColors[0]), colorDist(p, refColors[1]));
           isPiece = (dLocal > 26 && dRef > 26) || dLocal > 44;
@@ -1408,15 +1509,54 @@
       });
     }
 
-    if (!best || best.bad || best.quality < 4.5) {
-      var cands = coarseCandidates(img);
-      for (var i = 0; i < cands.length; i++) {
-        var ev = evalQuad(img, cands[i], ChessCtor);
-        if (!best || ev.quality > best.quality) best = ev;
-        if (best && !best.bad && best.quality > 2.5) break;
+    if (!best || best.bad || best.quality < 13 || best.occupied < 29) {
+      // Judge candidate boards by the reading they produce, not board
+      // colour score alone: a shifted quad can outscore the true board on
+      // muted themes, and an aspect-distorted box can degrade a green one.
+      // Screen many candidates cheaply (refine + single classification),
+      // then run the full ensemble only on the best few.
+      var pool = [];
+      if (box) {
+        var sq = Math.min(box.w, box.h);
+        pool.push(quadFromBox({ x: box.x + (box.w - sq) / 2, y: box.y + (box.h - sq) / 2, w: sq, h: sq }));
+        pool.push(quadFromBox(box));
+      }
+      coarseCandidates(img).slice(0, 1).forEach(function (q) { pool.push(q); });
+      // Cell shifts of every pool quad: a board shifted into the UI above
+      // it is the common muted-theme failure, and the true quad is often
+      // 0.5-1 cell away from the detected one.
+      var shiftFracs = [[0, 0.5], [0, 0.75], [0, 1], [0, -0.5], [0, -0.75], [0, -1],
+                        [0.75, 0], [-0.75, 0]];
+      var basePool = pool.slice();
+      basePool.forEach(function (q) {
+        var qb = quadBounds(q), cx2 = qb.w / 8, cy2 = qb.h / 8;
+        shiftFracs.forEach(function (sh) {
+          pool.push(q.map(function (pt) {
+            return { x: pt.x + sh[0] * cx2, y: pt.y + sh[1] * cy2 };
+          }));
+        });
+      });
+      var screened = [];
+      pool.forEach(function (q) {
+        var rq = refineQuadFull(img, q);
+        screened.push({ quad: rq, align: quadAlignScore(img, rq) });
+      });
+      screened.sort(function (a, b) { return b.align - a.align; });
+      var maxAlign = screened.length ? screened[0].align : 0;
+      var bestEnsemble = null;
+      for (var i = 0; i < Math.min(screened.length, 3); i++) {
+        var ev2 = ensembleEval(img, screened[i].quad, ChessCtor, false);
+        ev2._align = screened[i].align;
+        if (screened[i].align < maxAlign * 0.88) continue;
+        if (!bestEnsemble || ev2.quality > bestEnsemble.quality) bestEnsemble = ev2;
+      }
+      // Grid alignment identifies the true board even when a shifted quad
+      // produces a confident-looking wrong reading, so prefer the aligned
+      // ensemble unless its reading is drastically worse.
+      if (bestEnsemble && (!best || best.bad || bestEnsemble.quality > best.quality - 2.0)) {
+        best = bestEnsemble;
       }
     }
-
     if (!best && fallbackBox) {
       best = evalQuad(img, quadFromBox(fallbackBox), ChessCtor);
       usedFallback = true;
@@ -1437,6 +1577,8 @@
     ChessCtor = ChessCtor || (typeof root.Chess !== "undefined" ? root.Chess : null);
     var box = detectBoard(img);
     if (!box) return null;
+    var lbs = boardScoreQuad(img, quadFromBox(box));
+    if (lbs.sep < 18) return null;
     var ev = ensembleEval(img, quadFromBox(box), ChessCtor, true);
     ev.box = quadBounds(ev.quad);
     return ev;
@@ -1503,6 +1645,7 @@
     quadPoint: quadPoint,
     quadBounds: quadBounds,
     detectBoard: detectBoard,
+    coarseCandidates: coarseCandidates,
     boardScoreQuad: boardScoreQuad,
     gridLineScore: gridLineScore,
     refineQuadFull: refineQuadFull,
